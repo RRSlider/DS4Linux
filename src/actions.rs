@@ -36,6 +36,8 @@ pub struct Sequence {
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Actions {
     #[serde(default)]
+    pub overlap: bool,
+    #[serde(default)]
     pub motion: crate::motion::Motion,
     pub game: String,
     #[serde(default)]
@@ -56,6 +58,7 @@ pub struct Actions {
 impl Default for Actions {
     fn default() -> Self {
         Self {
+            overlap: false,
             foreground: false,
             game: String::new(),
             motion: Default::default(),
@@ -141,7 +144,7 @@ pub struct Engine {
     drift: [f32; 2],
     pressed: [Option<Instant>; 16],
     tapped: [Option<Instant>; 16],
-    pub action: Option<usize>,
+    pub events: Vec<usize>,
     pub led: Option<[u8; 3]>,
     latched: bool,
     flick: crate::motion::Flick,
@@ -166,7 +169,7 @@ impl Engine {
         let a = &p.actions;
         let old = self.last.replace(f.buttons).unwrap_or(f.buttons);
         let rising = f.buttons & !old;
-        self.action = None;
+        self.events.clear();
         self.led = None;
         let down = |bits: u32, i: usize| {
             if i < 14 {
@@ -196,7 +199,11 @@ impl Engine {
                 if s.source < 14 {
                     input.buttons &= !(1 << s.source);
                 } else if on {
+                    let remaining = (14..18).find(|&k| k != s.source && down(input.buttons, k));
                     input.buttons &= (1 << 14) - 1;
+                    if let Some(k) = remaining {
+                        input.buttons |= 1 << (14 + (k - 14) * 2);
+                    }
                 }
                 if matches!(s.source, 6 | 7) {
                     input.trigger[s.source - 6] = 0
@@ -220,7 +227,7 @@ impl Engine {
             }
             if fire {
                 if s.trigger.special != 0 {
-                    self.action = Some(s.trigger.special);
+                    self.events.push(s.trigger.special);
                     continue;
                 }
                 let playing = self.playing.iter().any(|(j, _)| *j == i);
@@ -515,6 +522,10 @@ pub fn editor(
         ui.label("Touch gestures send a 90 ms button press. Linux mouse handling is separate.");
     } else {
         ui.strong("Button sequences");
+        ui.checkbox(
+            &mut a.overlap,
+            "Allow normal and timed actions to fire together",
+        );
         ui.label(
             "A sequence replaces its trigger. Hold repeats until release. Toggle repeats until the next press. Off adds a pause.",
         );
@@ -962,26 +973,25 @@ fn focused_x11() -> Option<HashSet<String>> {
 
 #[derive(Default)]
 pub struct Recorder {
+    filter: crate::precision::Filter,
     pending: Option<(Vec<usize>, Instant)>,
     steps: Vec<Step>,
 }
 impl Recorder {
     pub fn feed(&mut self, p: &Profile, f: Frame, now: Instant) {
-        let mut next = Vec::new();
-        for i in 0..18 {
-            let down = if i < 14 {
-                f.buttons & (1 << i) != 0
-            } else {
-                let h = (i - 14) * 2;
-                [h, (h + 7) % 8, (h + 1) % 8]
-                    .iter()
-                    .any(|n| f.buttons & (1 << (14 + n)) != 0)
-            };
-            let key = p.tuning.bindings(p, f)[i];
-            if down && key != 17 && !next.contains(&key) {
-                next.push(key)
-            }
-        }
+        let f = self.filter.apply(p, f, now);
+        let (o, keys) = p.mapped(f);
+        let next: Vec<_> = (0..DEST.len())
+            .filter(|&k| match k {
+                0..=10 | 15 | 16 => o[k] != 0,
+                11 => o[18] < 0,
+                12 => o[17] > 0,
+                13 => o[18] > 0,
+                14 => o[17] < 0,
+                17 => false,
+                _ => keys & (1 << (k - 18)) != 0,
+            })
+            .collect();
         if let Some((old, t)) = &self.pending {
             if next == *old {
                 return;
@@ -1209,7 +1219,7 @@ fn timed_actions_and_chords() {
         (140, 16 + 16384, Some(1)),
     ] {
         e.process(&p, f(buttons), t + Duration::from_millis(ms));
-        assert_eq!(e.action, expected);
+        assert_eq!(e.events.first().copied(), expected);
     }
     let s = &mut p.actions.sequences[0];
     s.trigger.long = true;
@@ -1222,7 +1232,7 @@ fn timed_actions_and_chords() {
         (670, 16 + 16384, None),
     ] {
         e.process(&p, f(buttons), t + Duration::from_millis(ms));
-        assert_eq!(e.action, expected);
+        assert_eq!(e.events.first().copied(), expected);
     }
 }
 #[test]
@@ -1264,4 +1274,75 @@ fn multi_touch_and_steer() {
         t + Duration::from_millis(12),
     );
     assert_eq!(v[13], 32767);
+}
+
+#[test]
+fn diagonal_actions() {
+    let mut p = Profile::default();
+    let t = Instant::now();
+    let seq = |source, special| Sequence {
+        source,
+        trigger: Trigger {
+            special,
+            ..Default::default()
+        },
+        mode: 0,
+        steps: vec![],
+    };
+    for i in 0..4 {
+        for j in [i, (i + 1) % 4] {
+            p.actions.sequences = vec![seq(14 + j, 1)];
+            let mut e = Engine::default();
+            e.process(&p, Frame::default(), t);
+            let f = Frame {
+                buttons: 1 << (15 + 2 * i),
+                ..Default::default()
+            };
+            let v = e.process(&p, f, t);
+            let k = if j == i { (i + 1) % 4 } else { i };
+            assert_eq!(&v[17..], &[[0, -1], [1, 0], [0, 1], [-1, 0]][k]);
+        }
+    }
+    p.actions.sequences = vec![seq(0, 1), seq(1, 2)];
+    let mut e = Engine::default();
+    e.process(&p, Frame::default(), t);
+    e.process(
+        &p,
+        Frame {
+            buttons: 3,
+            ..Default::default()
+        },
+        t,
+    );
+    assert_eq!(e.events, [1, 2]);
+    p.actions.sequences[1].source = 0;
+    p.actions.sequences[1].trigger.long = true;
+    let mut b = crate::bridge::Bank {
+        list: vec![p],
+        index: 0,
+    };
+    assert!(b.conflict().is_some());
+    b.list[0].actions.overlap = true;
+    assert!(b.conflict().is_none());
+}
+#[test]
+fn record_exclusive() {
+    let mut p = Profile::default();
+    p.tuning.full[0] = 3;
+    p.tuning.precise[0].stage = crate::precision::Stage::Exclusive;
+    let mut r = Recorder::default();
+    let t = Instant::now();
+    r.feed(
+        &p,
+        Frame {
+            buttons: 64,
+            trigger: [255, 0],
+            ..Default::default()
+        },
+        t,
+    );
+    r.feed(&p, Frame::default(), t + Duration::from_millis(50));
+    let s = r.finish(&p).unwrap();
+    assert_eq!(s.steps[0].key, 3);
+    assert!(s.steps[0].chord.is_empty());
 }

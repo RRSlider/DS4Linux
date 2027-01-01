@@ -26,13 +26,19 @@ pub fn events(old: u64, new: u64, xy: [i32; 2]) -> [Vec<InputEvent>; 2] {
     batches
 }
 impl Output {
-    fn prepare(&mut self, p: &crate::bridge::Profile) -> io::Result<()> {
+    fn needs(p: &crate::bridge::Profile) -> (bool, bool) {
         let keys = p
             .map
             .iter()
             .chain(
                 p.tuning
                     .layer
+                    .iter()
+                    .filter(|&&v| v < crate::bridge::DEST.len()),
+            )
+            .chain(
+                p.tuning
+                    .alternate
                     .iter()
                     .filter(|&&v| v < crate::bridge::DEST.len()),
             )
@@ -50,6 +56,10 @@ impl Output {
             keyboard |= key >= 23;
             mouse |= (18..23).contains(&key)
         }
+        (keyboard, mouse)
+    }
+    fn prepare(&mut self, p: &crate::bridge::Profile) -> io::Result<()> {
+        let (keyboard, mouse) = Self::needs(p);
         if keyboard && self.keyboard.is_none() {
             self.keyboard = Some(
                 VirtualDevice::builder()?
@@ -151,5 +161,15 @@ fn virtual_peripherals() {
                 .unwrap();
         assert!(!supported.trim().is_empty());
         println!("{} registered for class code {key}", path.display());
+    }
+}
+
+#[test]
+fn alternate_only() {
+    let mut p = crate::bridge::Profile::default();
+    p.tuning.second = 4;
+    for (key, expected) in [(23, (true, false)), (18, (false, true))] {
+        p.tuning.alternate[1] = key;
+        assert_eq!(Output::needs(&p), expected);
     }
 }

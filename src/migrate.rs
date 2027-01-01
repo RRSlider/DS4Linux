@@ -6,9 +6,9 @@ pub fn load(path: &Path) -> io::Result<(Profile, String)> {
         return Err(io::Error::other("Select an XML file under 1 MB"));
     }
     let mut s = std::fs::read_to_string(path)?;
-    if s.contains("<!") {
+    if s.contains("<!DOCTYPE") || s.contains("<!ENTITY") {
         return Err(io::Error::other(
-            "Remove XML declarations with <! before importing",
+            "DTD and entity declarations are unsupported",
         ));
     }
     if s.starts_with('\u{feff}') {
@@ -144,10 +144,16 @@ fn windows() {
     let path = std::env::temp_dir().join(format!("ds4-import-{}", std::process::id()));
     let mut file = std::fs::File::create_new(&path).unwrap();
     use std::io::Write;
-    write!(file,"<DS4Windows><LSDeadZone>16</LSDeadZone><Control><Button><Cross>B</Cross></Button></Control><LaunchProgram>example</LaunchProgram></DS4Windows>").unwrap();
+    write!(file,"<!-- profile --><!-- version --><DS4Windows><LSDeadZone>16</LSDeadZone><Control><Button><Cross>B</Cross></Button></Control><LaunchProgram>example</LaunchProgram></DS4Windows>").unwrap();
     let (p, s) = load(&path).unwrap();
     assert_eq!(p.zone[0], 13);
     assert_eq!(p.map[1], 1);
     assert!(s.contains("LaunchProgram"));
+    std::fs::write(
+        &path,
+        "<!DOCTYPE DS4Windows><DS4Windows><Color>1,2,3</Color></DS4Windows>",
+    )
+    .unwrap();
+    assert!(load(&path).is_err());
     std::fs::remove_file(path).unwrap();
 }

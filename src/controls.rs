@@ -262,7 +262,7 @@ impl Controls {
             }
         }
         if let Some(w) = self.worker.as_ref() {
-            if let Ok(action) = w.events.try_recv() {
+            for action in w.events.try_iter().take(16) {
                 match action {
                     1 => self.notice = format!("Battery   {status}"),
                     2 => self.notice = "Gyro toggled for this session".into(),

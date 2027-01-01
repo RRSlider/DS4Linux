@@ -170,7 +170,14 @@ impl Bank {
         let mut games = std::collections::HashSet::new();
         for p in &self.list {
             let mut used = std::collections::HashSet::new();
+            let mut shared = std::collections::HashSet::new();
             for s in &p.actions.sequences {
+                if s.steps.is_empty() && s.trigger.special == 0 {
+                    continue;
+                }
+                if !p.actions.overlap && !shared.insert((s.source, s.trigger.modifier)) {
+                    return Some(format!("{} shares {} across actions. Enable overlapping actions explicitly or change the trigger.",p.name,SRC[s.source]));
+                }
                 if (!s.steps.is_empty() || s.trigger.special != 0)
                     && !used.insert((
                         s.source,
@@ -575,7 +582,7 @@ impl Bridge {
     pub fn slot(src: &pad::Device, p: Profile, slot: usize) -> io::Result<Self> {
         let stats = std::sync::Arc::new(std::sync::Mutex::new(crate::scope::Live::default()));
         let meter = stats.clone();
-        let (send, events) = mpsc::sync_channel(8);
+        let (send, events) = mpsc::sync_channel(128);
         let mut lights = crate::lighting::Driver::default();
         let mut raw = pad::Device::select(Some(&src.identity))?;
         raw.lock_output()?;
@@ -724,7 +731,7 @@ impl Bridge {
                             continue;
                         }
                         let out = engine.process(&p, f, last);
-                        if let Some(action) = engine.action {
+                        for &action in &engine.events {
                             if action == 2 {
                                 p.actions.gyro = !p.actions.gyro;
                             }
