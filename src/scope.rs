@@ -29,6 +29,8 @@ impl Live {
 #[derive(Default)]
 pub struct Scope {
     timestamps: VecDeque<std::time::Instant>,
+    saved_times: VecDeque<u64>,
+    by_order: bool,
     reference: VecDeque<(Frame, [i32; 19])>,
     path: String,
     message: String,
@@ -98,6 +100,8 @@ impl Scope {
             if ui.button("Clear samples").clicked() {
                 *self = Self {
                     baseline: self.baseline,
+                    saved_times: std::mem::take(&mut self.saved_times),
+                    by_order: self.by_order,
                     reference: std::mem::take(&mut self.reference),
                     path: std::mem::take(&mut self.path),
                     ..Default::default()
@@ -113,7 +117,7 @@ ui.horizontal_wrapped(|ui|{
 ui.add(TextEdit::singleline(&mut self.path).desired_width(340.).hint_text("Absolute path to a .csv file"));
 if ui.add_enabled(!self.samples.is_empty(),Button::new("Save new trace")).clicked(){self.message=self.save_trace().unwrap_or_else(|e|e.to_string());}
 if ui.button("Load reference").clicked(){self.message=self.load_trace().unwrap_or_else(|e|e.to_string());}
-if ui.button("Remove reference").clicked(){self.reference.clear();self.message.clear();}
+if ui.button("Remove reference").clicked(){self.reference.clear();self.saved_times.clear();self.message.clear();}
 });
 ui.label(&self.message);});
         if let Some(base) = self.baseline {
@@ -184,10 +188,12 @@ ui.label(&self.message);});
             }
             ui.label("Oldest to newest");
             if !self.reference.is_empty() {
-                ui.colored_label(
-                    Color32::from_rgb(218, 137, 41),
-                    "Saved raw • aligned by sample order",
-                );
+                ui.checkbox(&mut self.by_order, "By sample order")
+                    .on_hover_text("Unchecked uses elapsed time from the first sample");
+                if a < 6 && !matches!(mode, 2 | 3) {
+                    ui.colored_label(Color32::from_rgb(172, 113, 228), "Saved preview");
+                }
+                ui.colored_label(Color32::from_rgb(218, 137, 41), "Saved raw");
             }
         });
         let (r, p) = ui.allocate_painter(vec2(ui.available_width(), 150.), Sense::hover());
@@ -195,7 +201,20 @@ ui.label(&self.message);});
         p.rect_filled(b, 6., crate::card_color());
         p.hline(b.x_range(), b.center().y, Stroke::new(1_f32, crate::line()));
 
+        let live_time = |i: usize| {
+            self.timestamps[i]
+                .duration_since(self.timestamps[0])
+                .as_micros() as u64
+        };
+        let span = self.saved_times.back().copied().unwrap_or(0).max(
+            self.timestamps
+                .len()
+                .checked_sub(1)
+                .map(live_time)
+                .unwrap_or(0),
+        );
         for (samples, mapped, saved) in [
+            (&self.reference, true, true),
             (&self.reference, false, true),
             (&self.samples, false, false),
             (&self.samples, true, false),
@@ -225,7 +244,18 @@ ui.label(&self.message);});
                         _ => f.motion[a - 6] as f32 / 1600.,
                     };
                     pos2(
-                        b.left() + i as f32 * b.width() / samples.len() as f32,
+                        b.left()
+                            + b.width()
+                                * if self.by_order || span == 0 {
+                                    i as f32 / (samples.len() - 1).max(1) as f32
+                                } else {
+                                    (if saved {
+                                        self.saved_times[i]
+                                    } else {
+                                        live_time(i)
+                                    }) as f32
+                                        / span as f32
+                                },
                         b.center().y - 70. * y.clamp(-1., 1.),
                     )
                 })
@@ -235,7 +265,9 @@ ui.label(&self.message);});
                     points,
                     Stroke::new(
                         1.6_f32,
-                        if saved {
+                        if saved && mapped {
+                            Color32::from_rgb(172, 113, 228)
+                        } else if saved {
                             Color32::from_rgb(218, 137, 41)
                         } else if mapped {
                             crate::mint()
@@ -375,6 +407,7 @@ impl Scope {
             return Err(invalid());
         }
         let mut rows = Vec::new();
+        let mut times = VecDeque::new();
         let mut prev = 0;
         for line in lines {
             let mut fields = line.split(',');
@@ -386,6 +419,7 @@ impl Scope {
                 return Err(invalid());
             }
             prev = t;
+            times.push_back(t);
             let mut next = || {
                 fields
                     .next()
@@ -417,11 +451,13 @@ impl Scope {
         self.baseline = Some(std::array::from_fn(|i| {
             rows.iter().map(|(f, _)| f.offset(i)).fold(0., f32::max)
         }));
+        let start = times[0];
+        self.saved_times = times.into_iter().map(|t| t - start).collect();
         self.reference = rows.into();
         Ok(format!(
             "Loaded {} samples over {} ms",
             self.reference.len(),
-            prev / 1000
+            (prev - start) / 1000
         ))
     }
 }
@@ -445,6 +481,8 @@ fn csv_comparison() {
     assert!(s.save_trace().is_err());
     s.load_trace().unwrap();
     assert_eq!(s.reference.len(), 1000);
+    assert_eq!(s.saved_times.len(), 1000);
+    assert_eq!(s.saved_times[0], 0);
     assert_eq!(s.reference[0].0.motion[0], -900);
     assert_eq!(s.reference[0].1[16], 123);
     std::fs::write(&path, format!("{}\n0,999", Scope::HEADER)).unwrap();

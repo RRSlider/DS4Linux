@@ -32,6 +32,9 @@ pub struct Controls {
     latest: crate::pad::Frame,
     filter: String,
     import_notes: String,
+    snapshot: Option<editor::Backup>,
+    devices: bool,
+    calibrating: bool,
     filename: String,
     closing: bool,
     allow_close: bool,
@@ -132,6 +135,9 @@ impl Default for Controls {
             },
             filter: String::new(),
             import_notes: String::new(),
+            snapshot: None,
+            devices: false,
+            calibrating: false,
             filename: String::new(),
             allow_close: false,
             tab: 1,
@@ -291,6 +297,7 @@ impl Controls {
         self.recording = None;
         self.attached = None;
         self.scope = Default::default();
+        self.calibrating = false;
         self.axes.clear();
         self.latest = crate::pad::Frame {
             axis: [128; 4],
@@ -630,6 +637,19 @@ if p.output_mode==4{ui.label("Experimental motion and two contacts. Choose basic
 #[cfg(not(windows))]
 if p.output_mode==1 {ui.label("If SDL games miss the virtual pad, launch the game with SDL_JOYSTICK_HIDAPI_PS4=0");}
 ui.horizontal_wrapped(|ui|{
+ui.add_enabled_ui(unlocked&&dev.is_some(),|ui|{
+ if ui.button("Guided calibration").clicked(){self.axes.clear();self.samples.clear();self.calibrating=true;}
+ if self.calibrating{
+ ui.vertical(|ui|{
+ ui.label("1. Put the controller on a flat surface and release both sticks.");
+ ui.add(ProgressBar::new(self.axes.len() as f32/180.).text("2. Capture 180 steady reports"));
+ if let Some(c)=center.filter(|_| self.latest.basic||bias.is_some()){
+ ui.label(format!("3. Review stick offsets {c:?} • gyro {bias:?}"));
+ if ui.button("Apply to profile draft").clicked(){p.center=c;if let Some([y,x,r])=bias{p.actions.bias=[y,x];p.actions.roll_bias=r;}self.calibrating=false;}
+ }else if self.axes.len()>=180{ui.label("Movement or excessive drift. Hold still to retry.");}
+ if ui.button("Cancel calibration").clicked(){self.calibrating=false;}
+ });}
+});
 if ui.add_enabled(unlocked&&center.is_some(),Button::new("Set resting centers")).on_hover_text("Leave both sticks still near center for one second").clicked(){p.center=center.unwrap()}
 if ui.add_enabled(unlocked,Button::new("Reset centers")).clicked(){p.center=[0;4]}
 ui.monospace(format!("Offsets {:?}",p.center));

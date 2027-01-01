@@ -606,3 +606,125 @@ fn diagram_hits() {
         }
     }
 }
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Backup {
+    format: String,
+    bank: Bank,
+    settings: Preferences,
+    devices: bool,
+}
+impl Backup {
+    fn encode(bank: &Bank, prefs: &Preferences, devices: bool) -> io::Result<Vec<u8>> {
+        let mut settings = prefs.clone();
+        if !devices {
+            settings.links.clear();
+            settings.calibration.clear();
+        }
+        let data = serde_json::to_vec(&Self {
+            format: "DS4Linux/1".into(),
+            bank: bank.clone(),
+            settings,
+            devices,
+        })?;
+        Self::decode(&data)?;
+        Ok(data)
+    }
+    fn decode(data: &[u8]) -> io::Result<Self> {
+        if data.len() > 32_000_000 {
+            return Err(io::Error::other("Backup exceeds 32 MB"));
+        }
+        let mut b: Self = serde_json::from_slice(data)?;
+        b.bank = Bank::checked(b.bank)?;
+        let s = &b.settings;
+        if b.format != "DS4Linux/1"
+            || b.bank.conflict().is_some()
+            || s.theme > 2
+            || s.idle_bt > 120
+            || s.calibration.values().any(|(c, b, r)| {
+                c.iter().any(|x| x.unsigned_abs() > 24)
+                    || b.iter().chain([r]).any(|x| x.unsigned_abs() > 100)
+            })
+        {
+            return Err(io::Error::other("Invalid or conflicting backup"));
+        }
+        Ok(b)
+    }
+    fn read(path: &Path) -> io::Result<Self> {
+        use std::io::Read;
+        if !path.is_absolute() || !path.is_file() {
+            return Err(io::Error::other("Choose an absolute backup filename"));
+        }
+        let mut data = vec![];
+        fs::File::open(path)?
+            .take(32_000_001)
+            .read_to_end(&mut data)?;
+        Self::decode(&data)
+    }
+    fn restore(mut self, old: &Bank, prefs: &Preferences) -> io::Result<Self> {
+        let path = Bank::path()?;
+        let recovery = path.with_extension(format!(
+            "before-{}.json",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+        ));
+        fs::create_dir_all(path.parent().unwrap())?;
+        write_new(&recovery, &Self::encode(old, prefs, true)?)?;
+        if !self.devices {
+            self.settings.calibration.clone_from(&prefs.calibration);
+            self.settings.links.clone_from(&prefs.links);
+        }
+        self.bank.save(&path)?;
+        if let Err(e) = self.settings.store() {
+            old.save(&path)?;
+            return Err(e);
+        }
+        Ok(self)
+    }
+}
+impl Controls {
+    pub(super) fn backups(&mut self, ui: &mut Ui, idle: bool) {
+        ui.collapsing("Portable backup and restore",|ui|{
+ ui.label("Includes all profiles, macros, game rules and interface settings. Use trusted backups only. Login launch is separate.");
+ ui.checkbox(&mut self.devices,"Include controller IDs, profile links and remembered calibration");
+ if ui.text_edit_singleline(&mut self.filename).changed(){self.snapshot=None;}
+ ui.label("Enter a full filename. Save edits and stop all outputs before restoring.");
+ let path=Path::new(&self.filename);
+ if ui.add_enabled(idle,Button::new("Write new backup")).clicked(){
+ self.notice=Backup::encode(&self.bank,&self.prefs,self.devices).and_then(|b|write_new(path,&b)).map(|_|"Backup written".into()).unwrap_or_else(|e|e.to_string());}
+ ui.add_enabled_ui(idle&&self.bank==self.saved,|ui|{
+ if ui.button("Inspect backup").clicked(){self.snapshot=Backup::read(path).map_err(|e|self.notice=e.to_string()).ok();}
+ if let Some(b)=&self.snapshot{
+ ui.label(format!("Replace profiles and preferences • {} profiles • {} controller links",b.bank.list.len(),b.settings.links.len()));
+ ui.label(if b.devices{"Replace device settings"}else{"Keep local device settings"});
+ for p in &b.bank.list{ui.label(format!("{} • {}",p.name,p.actions.game));}
+ if ui.button("Create recovery copy and restore").clicked(){
+ match self.snapshot.take().unwrap().restore(&self.bank,&self.prefs){
+ Ok(b)=>{self.bank=b.bank;self.saved=self.bank.clone();self.prefs=b.settings;self.readings=self.prefs.readings;self.preview_enabled=self.prefs.preview;self.last_prefs=self.prefs.clone();self.active=None;self.delete=None;self.pick=None;self.restore_at=None;self.notice="Restored. Recovery copy saved beside profiles.json.".into();}
+ Err(e)=>self.notice=e.to_string()}
+ }
+ if ui.button("Discard preview").clicked(){self.snapshot=None;}
+ }
+ });
+ });
+    }
+}
+#[test]
+fn backup_privacy_and_validation() {
+    let mut prefs = Preferences::default();
+    prefs.links.insert("secret-controller".into(), "a".into());
+    let bank = Bank {
+        index: 0,
+        list: vec![Profile::desktop()],
+    };
+    for devices in [true, false] {
+        let bytes = Backup::encode(&bank, &prefs, devices).unwrap();
+        let mut b = Backup::decode(&bytes).unwrap();
+        assert_eq!(b.settings.links.len(), usize::from(devices));
+        assert!(bank == b.bank);
+        b.bank.index = 2;
+        assert!(Backup::decode(&serde_json::to_vec(&b).unwrap()).is_err());
+    }
+}

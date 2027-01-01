@@ -286,7 +286,9 @@ impl Bank {
         Ok(p.join("padscope/profiles.json"))
     }
     pub fn load(path: &Path) -> io::Result<Self> {
-        let mut b: Self = serde_json::from_slice(&fs::read(path)?)?;
+        Self::checked(serde_json::from_slice(&fs::read(path)?)?)
+    }
+    pub fn checked(mut b: Self) -> io::Result<Self> {
         for p in &mut b.list {
             p.tuning.upgrade();
         }

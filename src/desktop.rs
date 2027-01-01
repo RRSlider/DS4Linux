@@ -833,6 +833,7 @@ ui.checkbox(&mut self.prefs.notify, "Desktop notifications");
                     ui.label("Games can also read the physical controller. Disable duplicate mappings.");
                     ui.separator();
                     ui.strong("Profile storage");
+self.backups(ui,unlocked&&self.more.active()==0&&self.resume.is_none()&&self.recording.is_none()&&!self.blocked&&self.dsu.is_none());
                     if let Ok(p) = Bank::path() {
                         ui.monospace(p.display().to_string());
 let backup=p.with_extension("backup.json");
