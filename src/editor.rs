@@ -8,6 +8,7 @@ use std::{
 #[serde(default)]
 pub(super) struct Preferences {
     pub links: std::collections::BTreeMap<String, String>,
+    pub idle_bt: u16,
     pub theme: usize,
     pub readings: bool,
     pub preview: bool,
@@ -18,6 +19,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             links: Default::default(),
+            idle_bt: 0,
             theme: 0,
             readings: true,
             preview: true,
@@ -404,7 +406,19 @@ impl Controls {
             if i == 13 {
                 paint.line_segment(
                     [center + vec2(-57., -36.), center + vec2(57., -36.)],
-                    Stroke::new(2_f32, crate::blue()),
+                    Stroke::new(3_f32, {
+                        let p = &self.bank.list[self.current()];
+                        let c = self
+                            .worker
+                            .as_ref()
+                            .and_then(|w| w.stats.lock().ok()?.color)
+                            .or_else(|| {
+                                p.lighting
+                                    .color(p.rgb, ui.input(|i| i.time as f32), self.scope.sim)
+                            })
+                            .unwrap_or(p.rgb);
+                        Color32::from_rgb(c[0], c[1], c[2])
+                    }),
                 );
             }
             paint.text(

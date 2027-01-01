@@ -1,5 +1,15 @@
 use super::*;
 impl Controls {
+    fn bt_stop(&mut self, d: &Device) {
+        self.last_input = std::time::Instant::now();
+        self.resume = None;
+        self.worker = None;
+        self.dsu = None;
+        self.notice = d
+            .disconnect_bt()
+            .map(|_| "Bluetooth disconnect requested".to_owned())
+            .unwrap_or_else(|e| e.to_string());
+    }
     fn record(&mut self, s: impl Into<String>) {
         let age = self.epoch.elapsed().as_secs();
         self.log.push_front(format!(
@@ -45,6 +55,7 @@ impl Controls {
         }
         if let Some(d) = dev {
             if self.attached.as_deref() != Some(&d.identity) {
+                self.last_input = std::time::Instant::now();
                 self.attached = Some(d.identity.clone());
                 if self.worker.is_none() && self.resume.is_none() && self.saved == self.bank {
                     if let Some(target) = self.prefs.links.get(&d.identity) {
@@ -62,6 +73,12 @@ impl Controls {
                         }
                     }
                 }
+            }
+            if d.bt
+                && self.prefs.idle_bt > 0
+                && self.last_input.elapsed().as_secs() >= 60 * self.prefs.idle_bt as u64
+            {
+                self.bt_stop(d);
             }
             if self.worker.is_none() && self.resume.as_ref() == Some(&d.identity) {
                 self.light = None;
@@ -516,12 +533,16 @@ if linked{self.prefs.links.remove(&d.identity);}else{let name=self.bank.list[sel
                         .add_enabled(dev.is_some(), Button::new("Start DSU"))
                         .clicked()
                     {
-                        match crate::dsu::Stream::start(dev.unwrap()) {
+                        match crate::dsu::Stream::open(dev.unwrap(), self.port, self.dsu_all) {
                             Ok(s) => self.dsu = Some(s),
                             Err(e) => self.notice = e.to_string(),
                         }
                     }
-                    ui.label("Emulator motion • primary pad • 127.0.0.1:26760");
+                    ui.label("DSU • 127.0.0.1");
+                    ui.add_enabled_ui(self.dsu.is_none(), |ui| {
+                        ui.add(DragValue::new(&mut self.port).range(1024..=65535));
+                        ui.checkbox(&mut self.dsu_all, "Share all connected pads (up to 4)");
+                    });
                 });
                 ui.add_space(8.);
                 card().show(ui, |ui| {
@@ -556,6 +577,19 @@ if linked{self.prefs.links.remove(&d.identity);}else{let name=self.bank.list[sel
             }
             4 => {
                 ui.heading("Settings");
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        Slider::new(&mut self.prefs.idle_bt, 0..=120)
+                            .text("Bluetooth idle disconnect")
+                            .suffix(" min"),
+                    );
+                    ui.label("0 disables");
+                    if let Some(d) = dev.filter(|d| d.bt) {
+                        if ui.button("Disconnect Bluetooth").clicked() {
+                            self.bt_stop(d)
+                        }
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(
@@ -630,9 +664,18 @@ Err(e)=>self.notice=e.to_string()
                     ));
                 });
             }
-            5 => self
-                .scope
-                .panel(ui, self.worker.as_ref(), self.bank.list[idx].output_mode),
+            5 => {
+                self.scope
+                    .panel(ui, self.worker.as_ref(), self.bank.list[idx].output_mode);
+                if let Some(d) = dev {
+                    ui.label(format!(
+                        "{} reports    Bluetooth checksum rejects {}    {}",
+                        if self.latest.basic { "Basic" } else { "Full" },
+                        d.rejected,
+                        status
+                    ));
+                }
+            }
             _ => {
                 ui.horizontal(|ui| {
                     ui.heading("Log");

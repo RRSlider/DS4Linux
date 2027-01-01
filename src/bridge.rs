@@ -108,6 +108,12 @@ const AXES: [u16; 8] = [0, 1, 3, 4, 2, 5, 16, 17];
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Profile {
     #[serde(default)]
+    pub join: bool,
+    #[serde(default)]
+    pub force: [u8; 2],
+    #[serde(default)]
+    pub persistent: bool,
+    #[serde(default)]
     pub output_mode: usize,
     #[serde(default)]
     pub tuning: crate::tuning::Tuning,
@@ -133,6 +139,9 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
+            join: false,
+            force: [0; 2],
+            persistent: false,
             name: "Standard".into(),
             output_mode: 0,
             tuning: Default::default(),
@@ -207,7 +216,7 @@ impl Bank {
             || b.list.iter().any(|p| {
                 p.curves.iter().any(|n| !(-75..=150).contains(n))
                     || p.center.iter().any(|v| v.unsigned_abs() > 24)
-                    || p.output_mode > 3
+                    || p.output_mode > 4
                     || !p.tuning.valid()
                     || !p.actions.valid()
                     || p.map.iter().any(|&v| v >= DEST.len())
@@ -324,11 +333,12 @@ impl Profile {
         (out, keys)
     }
 }
-pub const MODES: [&str; 4] = [
+pub const MODES: [&str; 5] = [
     "Xbox 360",
     "DualShock 4 (evdev)",
     "Keyboard / mouse only",
     "Native passthrough",
+    "Extended USB HID (experimental)",
 ];
 #[cfg(test)]
 fn xbox() -> io::Result<VirtualDevice> {
@@ -415,7 +425,7 @@ fn emit(v: &mut VirtualDevice, state: [i32; 19], prev: &mut [i32; 19]) -> io::Re
     }
     Ok(())
 }
-fn physical(d: &pad::Device) -> io::Result<Device> {
+pub(crate) fn physical(d: &pad::Device) -> io::Result<Device> {
     for dir in fs::read_dir(d.sys.join("input"))?.flatten() {
         for node in fs::read_dir(dir.path())?.flatten() {
             if node.file_name().to_string_lossy().starts_with("event") {
@@ -423,7 +433,7 @@ fn physical(d: &pad::Device) -> io::Result<Device> {
                     if dev
                         .supported_keys()
                         .is_some_and(|k| k.contains(KeyCode::BTN_SOUTH))
-                        && dev.input_id().vendor() == if d.pid >= 0x2000 { 0x57e } else { 0x54c }
+                        && dev.input_id().vendor() == crate::hardware::vendor(d.pid)
                         && dev.input_id().product() == d.pid
                     {
                         return Ok(dev);
@@ -432,7 +442,7 @@ fn physical(d: &pad::Device) -> io::Result<Device> {
             }
         }
     }
-    Err(io::Error::other("No matching DS4 gamepad event node"))
+    Err(io::Error::other("No matching gamepad event node"))
 }
 fn feedback(
     v: &mut VirtualDevice,
@@ -572,12 +582,19 @@ impl Bridge {
         if raw.node != src.node || raw.pid != src.pid {
             return Err(io::Error::other("Controller changed"));
         }
+        let mut pair = if p.join && p.output_mode != 3 {
+            Some(crate::hardware::Pair::new(&raw, p.grab)?)
+        } else {
+            None
+        };
+        let mut resistance = crate::hardware::Resistance::set(&raw, p.force)?;
         let mut aux = crate::aux::Output::default();
         if p.output_mode != 3 {
             aux.configure(&p)?;
         }
         let mut d = physical(src)?;
         let mut v = virtual_pad(p.output_mode)?;
+        let mut ext = crate::extended::Extended::open(&raw, slot, p.output_mode)?;
         if p.grab && p.output_mode != 3 {
             d.grab()?
         }
@@ -602,6 +619,7 @@ impl Bridge {
                         if next.output_mode != p.output_mode {
                             slots = std::array::from_fn(|_| None);
                             v = virtual_pad(next.output_mode)?;
+                            ext = crate::extended::Extended::open(&raw, slot, next.output_mode)?;
                             prev = [i32::MIN; 19];
                         }
                         if (p.grab && p.output_mode != 3) != (next.grab && next.output_mode != 3) {
@@ -611,16 +629,92 @@ impl Bridge {
                                 d.ungrab()?
                             }
                         }
+                        if next.force != p.force {
+                            drop(resistance.take());
+                            resistance = crate::hardware::Resistance::set(&raw, next.force)?;
+                        }
+                        if next.join != p.join
+                            || next.grab != p.grab
+                            || next.output_mode != p.output_mode
+                        {
+                            pair = None;
+                            if next.join && next.output_mode != 3 {
+                                pair = Some(crate::hardware::Pair::new(&raw, next.grab)?)
+                            }
+                        }
                         engine = crate::actions::Engine::default();
                         lights = Default::default();
                         p = next;
                     }
                     for _ in 0..32 {
-                        let Some(f) = raw.next()? else { break };
+                        let f = match raw.next() {
+                            Ok(Some(f)) => f,
+                            Ok(None) if last.elapsed() <= Duration::from_millis(500) => break,
+                            err => {
+                                if !p.persistent || p.output_mode > 1 || p.join {
+                                    return Err(err.err().unwrap_or(io::Error::other(
+                                        "Controller stopped reporting",
+                                    )));
+                                }
+                                send_virtual(&mut v, p.output_mode, [0; 19], &mut prev)?;
+                                aux.apply(0, [0; 2])?;
+                                engine = Default::default();
+                                lights = Default::default();
+                                slots = std::array::from_fn(|_| None);
+                                drop(resistance.take());
+                                let id = raw.identity.clone();
+                                let pid = raw.pid;
+                                drop(raw);
+                                drop(d);
+                                let wait = Instant::now();
+                                loop {
+                                    if !matches!(
+                                        rx.recv_timeout(Duration::from_millis(150)),
+                                        Err(mpsc::RecvTimeoutError::Timeout)
+                                    ) {
+                                        return Ok(());
+                                    }
+                                    if wait.elapsed() > Duration::from_secs(30) {
+                                        return Err(io::Error::other(
+                                            "Controller unavailable after 30 seconds",
+                                        ));
+                                    }
+                                    if let Ok(mut new) = pad::Device::select(Some(&id)) {
+                                        if new.pid != pid || new.lock_output().is_err() {
+                                            continue;
+                                        }
+                                        if let Ok(mut ev) = physical(&new) {
+                                            if p.grab && ev.grab().is_err() {
+                                                continue;
+                                            }
+                                            raw = new;
+                                            d = ev;
+                                            resistance =
+                                                crate::hardware::Resistance::set(&raw, p.force)?;
+                                            last = Instant::now();
+                                            break;
+                                        }
+                                    }
+                                }
+                                break;
+                            }
+                        };
+                        let f = if let Some(pair) = pair.as_mut() {
+                            pair.merge(f)?
+                        } else {
+                            f
+                        };
                         let now = Instant::now();
                         let gap = now.duration_since(last);
                         last = now;
-                        lights.tick(&raw, &p, f, now, gap, slot, engine.led);
+                        let color = engine.led.or_else(|| {
+                            if p.lighting.mode == crate::lighting::Mode::Game {
+                                ext.as_ref().and_then(|e| e.game)
+                            } else {
+                                None
+                            }
+                        });
+                        lights.tick(&raw, &p, f, now, gap, slot, color);
                         if let Ok(mut m) = meter.try_lock() {
                             m.add(gap.as_micros() as u64);
                             m.color = lights.last();
@@ -636,15 +730,15 @@ impl Bridge {
                             }
                             let _ = send.try_send(action);
                         }
+                        if let Some(x) = ext.as_mut() {
+                            x.tick(raw.usb, out, &p)?;
+                        }
                         send_virtual(&mut v, p.output_mode, out, &mut prev)?;
                         aux.apply(engine.keys, engine.delta)?;
                         aux.scroll(engine.wheel)?;
                         if let Ok(mut m) = meter.try_lock() {
                             m.mapped = out;
                         }
-                    }
-                    if last.elapsed() > Duration::from_millis(500) {
-                        return Err(io::Error::other("Controller stopped reporting"));
                     }
                     if let Some(dev) = v.as_mut() {
                         feedback(dev, &mut d, &mut slots, p.gain)?;
@@ -700,6 +794,7 @@ pub fn pulse(src: &pad::Device, gain: [u8; 2]) -> io::Result<FFEffect> {
     Ok(fx)
 }
 pub struct Light {
+    dual: bool,
     bt: bool,
     file: fs::File,
     original: [u8; 3],
@@ -724,9 +819,9 @@ fn light_packet(bt: bool, rgb: [u8; 3]) -> Vec<u8> {
 }
 impl Light {
     pub fn open(d: &pad::Device) -> io::Result<Self> {
-        if !matches!(d.pid, 0x5c4 | 0x9cc) {
+        if !matches!(d.pid, 0x5c4 | 0x9cc | 0xce6 | 0xdf2) {
             return Err(io::Error::other(
-                "Light control is available on DualShock 4 only",
+                "Light control is available on DualShock 4 and DualSense",
             ));
         }
         let mut original = [0; 3];
@@ -741,13 +836,18 @@ impl Light {
                 .map_err(io::Error::other)?;
         }
         Ok(Self {
+            dual: matches!(d.pid, 0xce6 | 0xdf2),
             bt: d.bt,
             file: fs::OpenOptions::new().write(true).open(&d.node)?,
             original,
         })
     }
     pub fn set(&mut self, rgb: [u8; 3]) -> io::Result<()> {
-        let report = light_packet(self.bt, rgb);
+        let report = if self.dual {
+            crate::hardware::dual_light(self.bt, rgb)
+        } else {
+            light_packet(self.bt, rgb)
+        };
         if self.file.write(&report)? != report.len() {
             return Err(io::Error::other("Short LED write"));
         }

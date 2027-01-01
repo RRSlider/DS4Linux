@@ -1,4 +1,4 @@
-// Local DSU/Cemuhook protocol, port zero. No hardware address is exposed.
+// Local DSU/Cemuhook protocol, up to four pads. No hardware address is exposed.
 use crate::pad::{Device, Frame};
 use std::{
     io,
@@ -82,7 +82,7 @@ fn data(f: Frame, bt: bool, n: u32, us: u64) -> Vec<u8> {
 }
 struct Server {
     sock: UdpSocket,
-    clients: Vec<(SocketAddr, Instant)>,
+    clients: Vec<(SocketAddr, usize, Instant)>,
 }
 impl Server {
     fn new(port: u16) -> io::Result<Self> {
@@ -93,9 +93,9 @@ impl Server {
             clients: vec![],
         })
     }
-    fn receive(&mut self, bt: bool) {
+    fn receive(&mut self, pads: &[bool]) {
         self.clients
-            .retain(|(_, time)| time.elapsed() < Duration::from_secs(5));
+            .retain(|(_, _, time)| time.elapsed() < Duration::from_secs(5));
         for _ in 0..16 {
             let mut buf = [0; 128];
             let Ok((n, addr)) = self.sock.recv_from(&mut buf) else {
@@ -114,22 +114,47 @@ impl Server {
                 continue;
             }
             let msg = u32::from_le_bytes(buf[16..20].try_into().unwrap());
+            let bt = pads[0];
             let mut reply = match msg {
                 0x100000 => {
                     let mut b = header(msg, 24, bt);
                     b[20..22].copy_from_slice(&1001u16.to_le_bytes());
                     b
                 }
-                0x100001 if n >= 25 && buf[24..n].contains(&0) => header(msg, 32, bt),
-                0x100002
-                    if n >= 28
-                        && (buf[20] == 0
-                            || (buf[20] & 1 != 0 && buf[21] == 0)
-                            || (buf[20] & 2 != 0 && buf[22..28] == MAC)) =>
-                {
-                    self.clients.retain(|(a, _)| *a != addr);
-                    if self.clients.len() < 8 {
-                        self.clients.push((addr, Instant::now()))
+                0x100001 if n >= 25 => {
+                    let count = u32::from_le_bytes(buf[20..24].try_into().unwrap()) as usize;
+                    if count <= 4 && n == 24 + count {
+                        for i in buf[24..n]
+                            .iter()
+                            .copied()
+                            .map(usize::from)
+                            .filter(|i| *i < 4)
+                        {
+                            let mut reply = header(msg, 32, pads.get(i).copied().unwrap_or(false));
+                            reply[20] = i as u8;
+                            reply[29] = i as u8 + 1;
+                            if i >= pads.len() {
+                                reply[21..32].fill(0);
+                            }
+                            seal(&mut reply);
+                            let _ = self.sock.send_to(&reply, addr);
+                        }
+                    }
+                    continue;
+                }
+                0x100002 if n >= 28 => {
+                    for i in 0..pads.len() {
+                        let mut identity = MAC;
+                        identity[5] += i as u8;
+                        if buf[20] == 0
+                            || buf[20] & 1 != 0 && buf[21] == i as u8
+                            || buf[20] & 2 != 0 && buf[22..28] == identity
+                        {
+                            self.clients.retain(|(a, k, _)| *a != addr || *k != i);
+                            if self.clients.len() < 32 {
+                                self.clients.push((addr, i, Instant::now()))
+                            }
+                        }
                     }
                     continue;
                 }
@@ -145,27 +170,51 @@ pub struct Stream {
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Stream {
+    #[cfg(test)]
     pub fn start(d: &Device) -> io::Result<Self> {
-        let mut src = Device::select(Some(&d.identity))?;
-        let mut server = Server::new(26760)?;
+        Self::open(d, 26760, false)
+    }
+    pub fn open(d: &Device, port: u16, all: bool) -> io::Result<Self> {
+        let mut inputs = vec![Device::select(Some(&d.identity))?];
+        while all && inputs.len() < 4 {
+            let Ok(d) = Device::matching(|id| !inputs.iter().any(|x| x.identity == id)) else {
+                break;
+            };
+            inputs.push(d)
+        }
+        let mut server = Server::new(port)?;
+        let pads = inputs.iter().map(|d| d.bt).collect::<Vec<_>>();
         let (stop, rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             let start = Instant::now();
-            let mut n = 0u32;
+            let mut counts = [0u32; 4];
             while let Err(mpsc::TryRecvError::Empty) = rx.try_recv() {
-                server.receive(src.bt);
-                match src.next() {
-                    Ok(Some(f)) => {
-                        n = n.wrapping_add(1);
-                        if !server.clients.is_empty() {
-                            let packet = data(f, src.bt, n, start.elapsed().as_micros() as u64);
-                            for (a, _) in &server.clients {
-                                let _ = server.sock.send_to(&packet, a);
+                server.receive(&pads);
+                let mut busy = false;
+                for (i, src) in inputs.iter_mut().enumerate() {
+                    match src.next() {
+                        Ok(Some(f)) => {
+                            busy = true;
+                            counts[i] = counts[i].wrapping_add(1);
+                            if server.clients.iter().any(|(_, k, _)| *k == i) {
+                                let mut packet =
+                                    data(f, src.bt, counts[i], start.elapsed().as_micros() as u64);
+                                packet[20] = i as u8;
+                                packet[29] = 1 + i as u8;
+                                seal(&mut packet);
+                                for (a, k, _) in &server.clients {
+                                    if *k == i {
+                                        let _ = server.sock.send_to(&packet, a);
+                                    }
+                                }
                             }
                         }
+                        Ok(None) => {}
+                        Err(_) => return,
                     }
-                    Ok(None) => thread::sleep(Duration::from_millis(2)),
-                    Err(_) => break,
+                }
+                if !busy {
+                    thread::sleep(Duration::from_millis(1))
                 }
             }
         });
@@ -203,7 +252,7 @@ fn localhost() {
         client
             .send_to(&q, server.sock.local_addr().unwrap())
             .unwrap();
-        server.receive(false);
+        server.receive(&[false]);
         if msg != 0x100002 {
             let mut b = [0; 100];
             let n = client.recv(&mut b).unwrap();
@@ -258,4 +307,19 @@ fn live_stream_and_native() -> io::Result<()> {
     assert!(!bridge.finished());
     drop(stream);
     bridge.end()
+}
+#[test]
+fn second_slot() -> io::Result<()> {
+    let mut s = Server::new(0)?;
+    let c = UdpSocket::bind("127.0.0.1:0")?;
+    let mut b = header(0x100002, 28, false);
+    b[..4].copy_from_slice(b"DSUC");
+    b[20] = 1;
+    b[21] = 1;
+    seal(&mut b);
+    c.send_to(&b, s.sock.local_addr()?)?;
+    s.receive(&[false, true]);
+    assert_eq!(s.clients.len(), 1);
+    assert_eq!(s.clients[0].1, 1);
+    Ok(())
 }

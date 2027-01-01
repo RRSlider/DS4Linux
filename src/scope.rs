@@ -81,7 +81,7 @@ impl Scope {
             if !g.is_empty() {
                 ui.label(format!("Worker report intervals • {} samples    Median {:.2} ms    P95 {:.2} ms    Peak {:.2} ms",g.len(),g[g.len()/2] as f32/1000.,g[(g.len()-1)*95/100] as f32/1000.,g.last().unwrap().to_owned() as f32/1000.));
             }
-            if mode < 2 {
+            if !matches!(mode, 2 | 3) {
                 ui.monospace(format!(
                     "Sent axes {:?}    Triggers {:?}",
                     &v.mapped[11..15],
@@ -102,7 +102,7 @@ impl Scope {
         let a = self.axis;
         ui.horizontal(|ui| {
             ui.colored_label(crate::blue(), "Raw");
-            if mode < 2 && a < 6 {
+            if !matches!(mode, 2 | 3) && a < 6 {
                 ui.colored_label(crate::mint(), "Profile preview");
             }
             ui.label("Oldest to newest");
@@ -112,7 +112,7 @@ impl Scope {
         p.rect_filled(b, 6., crate::card_color());
         p.hline(b.x_range(), b.center().y, Stroke::new(1_f32, crate::line()));
         for mapped in [false, true] {
-            if mapped && (a >= 6 || mode >= 2) {
+            if mapped && (a >= 6 || matches!(mode, 2 | 3)) {
                 continue;
             }
             let points: Vec<_> = self

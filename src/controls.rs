@@ -5,9 +5,12 @@ mod desktop;
 #[path = "editor.rs"]
 mod editor;
 pub struct Controls {
+    last_input: std::time::Instant,
     attached: Option<String>,
     scope: crate::scope::Scope,
     updates: crate::release::Updates,
+    dsu_all: bool,
+    port: u16,
     dsu: Option<crate::dsu::Stream>,
     games: Vec<(String, String)>,
     helper: Option<crate::games::Helper>,
@@ -69,12 +72,15 @@ impl Default for Controls {
         let prefs = editor::Preferences::load();
         Self {
             tray: None,
+            last_input: std::time::Instant::now(),
             attached: None,
             scope: Default::default(),
             updates: Default::default(),
             more: Default::default(),
             games: vec![],
             helper: None,
+            dsu_all: false,
+            port: 26760,
             dsu: None,
             closing: false,
             recording: None,
@@ -129,6 +135,15 @@ impl Controls {
     }
 
     pub fn motion(&mut self, f: crate::pad::Frame) {
+        if f.buttons != 0
+            || f.trigger.iter().any(|n| *n > 8)
+            || f.offset(0) > 15.
+            || f.offset(1) > 15.
+            || f.touch[0].is_some()
+            || f.motion[..3].iter().any(|v| v.unsigned_abs() > 150)
+        {
+            self.last_input = std::time::Instant::now();
+        }
         self.latest = f;
         let p = &self.bank.list[self.current()];
         if let Some(r) = self.recording.as_mut() {
@@ -206,7 +221,11 @@ impl Controls {
     }
     pub fn disconnect(&mut self) {
         self.dsu = None;
-        self.worker = None;
+        let p = &self.bank.list[self.current()];
+        if !p.persistent || p.output_mode > 1 || p.join {
+            self.worker = None;
+            self.active = None;
+        }
         self.recording = None;
         self.attached = None;
         self.scope = Default::default();
@@ -218,7 +237,6 @@ impl Controls {
         self.samples.clear();
         self.preview_profile = None;
         self.values = [0; 19];
-        self.active = None;
         self.light = None;
         self.fx = None;
     }
@@ -300,7 +318,11 @@ impl Controls {
         ui.add_space(6.);
         if self.preview_enabled && dev.is_some() && matches!(self.tab, 1 | 3 | 4) {
             let mode = self.bank.list[self.current()].output_mode;
-            let v = if mode >= 2 { &[0; 19] } else { &self.values };
+            let v = if matches!(mode, 2 | 3) {
+                &[0; 19]
+            } else {
+                &self.values
+            };
             let mut buttons: Vec<_> = (0..11).filter(|&i| v[i] != 0).map(|i| DEST[i]).collect();
             for (idx, value, k) in [(17, 1, 12), (17, -1, 14), (18, 1, 13), (18, -1, 11)] {
                 if v[idx] == value {
@@ -316,7 +338,7 @@ impl Controls {
                 if mode == 2 {
                     ui.label("Keyboard and mouse only");
                 }
-                if mode < 2 {
+                if !matches!(mode, 2 | 3) {
                     ui.monospace(format!(
                         "L {:4} {:4}   R {:4} {:4}   LT {:3}   RT {:3}",
                         v[11] * 100 / 32767,
@@ -446,7 +468,14 @@ impl Controls {
             card().show(ui,|ui|{
 ui.set_min_width(ui.available_width());
 ui.horizontal(|ui|{ui.strong("Output");ui.add_enabled_ui(unlocked,|ui|{ComboBox::from_id_salt("output").selected_text(MODES[p.output_mode]).show_ui(ui,|ui|{for(i,m)in MODES.iter().enumerate(){ui.selectable_value(&mut p.output_mode,i,*m);}});});});
-if p.output_mode==1 {ui.label("If SDL games miss the virtual pad, launch the game with SDL_JOYSTICK_HIDAPI_PS4=0");}
+ui.add_enabled_ui(unlocked,|ui|{
+ui.collapsing("Hardware and reconnect",|ui|{
+ui.checkbox(&mut p.persistent,"Keep virtual Xbox / evdev slot through brief disconnects");
+ui.checkbox(&mut p.join,"Join left and right Joy-Con (requires exactly one opposite pad)");
+ui.label("DualSense trigger resistance • experimental • zero disables");
+for i in 0..2{ui.add(Slider::new(&mut p.force[i],0..=100).text(["L2","R2"][i]));}
+});});
+if p.output_mode==4 {ui.label("Requires wired DS4 and access to /dev/uhid. Select evdev if unavailable.");}if p.output_mode==1 {ui.label("If SDL games miss the virtual pad, launch the game with SDL_JOYSTICK_HIDAPI_PS4=0");}
 ui.horizontal_wrapped(|ui|{
 if ui.add_enabled(unlocked&&center.is_some(),Button::new("Set resting centers")).on_hover_text("Leave both sticks still near center for one second").clicked(){p.center=center.unwrap()}
 if ui.add_enabled(unlocked,Button::new("Reset centers")).clicked(){p.center=[0;4]}

@@ -13,6 +13,7 @@ pub enum Mode {
     Battery,
     Rainbow,
     Reactive,
+    Game,
     Player,
     Off,
 }
@@ -95,7 +96,7 @@ impl Settings {
         let mut c = match self.mode {
             Mode::Driver => return None,
             Mode::Off => return Some([0; 3]),
-            Mode::Static => base,
+            Mode::Game | Mode::Static => base,
             Mode::Rainbow => wheel(),
             Mode::Reactive => blend(base, self.react, s.activity.clamp(0., 1.)),
             Mode::Player => [base, [250, 55, 60], [55, 225, 120], [210, 80, 255]][s.slot.min(3)],
@@ -243,7 +244,7 @@ pub fn editor(ui: &mut Ui, p: &mut Profile, sim: &mut State, enabled: bool) {
                 Mode::Battery,
                 Mode::Rainbow,
                 Mode::Reactive,
-                Mode::Player,
+                Mode::Player,Mode::Game,
                 Mode::Off,
             ] {
                 ui.selectable_value(&mut l.mode, m, format!("{m:?}"));
@@ -253,6 +254,7 @@ pub fn editor(ui: &mut Ui, p: &mut Profile, sim: &mut State, enabled: bool) {
             ui.label("Driver keeps control. Manual color is available with output stopped.");
             return;
         }
+if l.mode==Mode::Game{ui.label("Game color requires Extended USB HID output. Base color is used until a game sends RGB.");}
         if l.mode == Mode::Off {
             return;
         }

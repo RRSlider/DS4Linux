@@ -1,24 +1,22 @@
-# DS4Linux 1.0.0 validation
+# DS4Linux 1.4.0 verification
 
-Each milestone ran the growing offline Rust test suite before the next round.
+| Milestone | Ordinary tests | Scope |
+| --- | ---: | --- |
+| 1.0.1 | 33 | Neutral and anti-dead zone, shifted recorder and trigger, gyro roll bias, flick duration |
+| 1.1 | 35 | Lighting state transitions and bounded PadScope history |
+| 1.2 | 37 | XML migration, modifier, long-press and double-tap actions |
+| 1.3 | 40 | Geometry, filtering, staged triggers, touch and steering |
+| 1.4 | 43 | DS3, paired frame merge, DualSense output bytes, DS4 USB mapping, DSU slot selection |
 
-| Version | Work | Tests passed |
-| --- | --- | --- |
-| 0.7 | Center correction, macro recording and reconnect fixes | 23 |
-| 0.8 | Stick and trigger tuning, shift mappings | 25 |
-| 0.9 | Steam discovery, process rules and desktop integration | 26 |
-| 0.10 | Advanced motion, touch regions and sequences | 27 |
-| 0.11 | Output layouts, additional parsers and DSU | 29 |
-| 0.12 | Backup preview, release checks and desktop controls | 31 |
-| 1.0 | Controller diagram geometry and integration review | 32 |
+On Ubuntu 26.10 x86-64, 14 additional checks passed on a release candidate with a wired DualShock 4 V2. The ten-second sample received 2,499 reports. The KWin script received a real focus callback. Automatic switching and restoration passed with a temporary process. Steam discovery saw 53 entries. The optional KWin helper uses [KDE scripting](https://develop.kde.org/docs/plasma/kwin/api/) and can fall back to process matching.
 
-On Ubuntu 26.10 x86-64 with a USB DualShock 4 V2, 12 additional integration checks passed before publication. The online release check is separate. A ten-second hands-off sample received 2,498 reports. The release binary replayed 30,001 USB reports. One million synthetic default mappings averaged 164 ns per mapping in one local run. This measures software processing only. End-to-end game latency was not measured.
+The DS4 light test sent a static color, switched to Off and released the worker. No optical measurement was made. The USB replay read 30,001 reports. The release build averaged 190 ns over one million synthetic default mappings on the test machine. This measures CPU processing only.
 
-The SDL2 test client moved a player, activated a gate and checked return to neutral in both output layouts. Virtual PS4 required disabling SDL PS4 HIDAPI for the test client. Local DSU subscription received 50 checksum-verified packets. Checks included virtual axes, multiple virtual outputs, physical input grabbing and release, rumble, light control, automatic profile switching and simulated reconnect.
+The SDL2 client moved, triggered a gate and returned to neutral in both evdev layouts. A separate compatibility run using an installed older SDL2 library also passed both layouts. Virtual PS4 required disabling SDL PS4 HIDAPI for the client. No commercial game session, Proton session or Steam Input comparison was completed.
 
-## Limits
+## Experimental paths
 
-- The KWin focus callback did not respond in the test session. The fallback worked. Steam discovery found 53 manifest entries. Individual Steam and Proton games remain unverified.
-- Bluetooth, DualShock 4 V1, DualSense, Edge, Switch Pro and individual Joy-Con support are experimental. Only one physical USB DS4 V2 was available. Nintendo support expects standard full input reports and does not pair two Joy-Cons.
-- No commercial game session, wireless endurance run, physical multiplayer test or emulator motion calibration was performed. The virtual PlayStation layout does not implement raw HID. Some games can read the physical device alongside a virtual pad.
-- Profile files are native JSON. Windows XML profiles, adaptive triggers and advanced haptics are outside this release.
+- Extended DS4 USB packet mapping has synthetic coverage only. This machine restricts /dev/uhid. Kernel enumeration and game feedback remain unverified. The interface follows the [Linux UHID event format](https://www.kernel.org/doc/html/latest/hid/uhid.html).
+- DualSense effects, DS3, Nintendo and selected Hori, Razer and Nacon identifiers have no physical validation here. Third-party support requires compatible DS4 reports. DualSense resistance is basic and RGB depends on driver LED nodes.
+- Bluetooth, suspend and resume, persistent physical reconnect, multiple physical controllers and real emulator compatibility need further testing. DSU subscription and checksums passed on the wired pad. A synthetic second-slot request passed.
+- Device links select a saved profile, including its calibration. There is no separate cross-profile hardware calibration database. DS4Windows XML migration covers a subset. Check the import report.

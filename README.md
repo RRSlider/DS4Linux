@@ -1,4 +1,4 @@
-# DS4Linux 1.0
+# DS4Linux 1.4
 
 A Rust controller monitor and remapper for Linux. The primary test device is a wired DualShock 4 V2. Start in monitor mode, tune a profile against live readings, then enable output when ready.
 
@@ -15,20 +15,42 @@ Run as your desktop user. Device permissions depend on the distribution. The pac
 1. Connect a controller. **Controllers** shows the primary pad, transport, battery, driver readings and input history. Choose a fallback profile here. Monitoring alone sends no game controls.
 2. Open **Profiles → Controls**. Select a button in the diagram to remap it. The table below includes the same mappings. Stick clicks are the two moving stick circles. Local preview displays predicted virtual axes and held keys. Very short actions may pass between redraws.
 3. Create, duplicate or rename profiles. **Save all** writes the entire profile bank and fallback selection. **Revert all** discards unsaved edits. Closing with unsaved edits offers save, discard or cancel. Deletion requires confirmation. Duplicates start without automatic game rules.
-4. **Import / export** accepts a full file path, for example /tmp/my-game.json. Export saves the current profile to a new file. Import accepts a single DS4Linux profile bank under 1 MB and clears game rules. Review imported bindings before starting. DS4Windows XML is unsupported.
+4. **Import / export** accepts a full file path, for example /tmp/my-game.json. Export saves the current profile to a new file. Import accepts a single DS4Linux profile bank under 1 MB and clears game rules. Review imported bindings before starting. DS4Windows XML import supports common pad mappings, RGB, rumble, output mode and basic stick zones. It lists skipped fields and ignores program launches and Windows macros. Review mappings before enabling output.
 5. Click **Start** for primary virtual output. Use **Stop** before editing. The application creates an Xbox 360 compatible Linux controller. Select it in the game. If another system such as Steam Input is also remapping your pad, choose one input path. Exclusive mode grabs the physical gamepad event node only. Raw HID, native touchpad and other desktop interfaces may still see input.
 
 ![Controller readings](Controllers.png)
 
+## Lighting and PadScope
+
+Under **Profiles → Light bar & rumble**, Driver leaves the controller alone. Choose Battery for low, half and full colors. Try the preview slider without changing hardware. Select charging effects, warning threshold, brightness and idle dimming. Select Player for per-slot colors or Reactive for stick, button and trigger feedback. The Game color option requires Extended USB HID. Start applies automation and Stop attempts to restore the original driver color. A manually applied color lasts until Restore, Start, disconnection or exit.
+
+![Battery and charging preview](Lighting.png)
+
+**PadScope** compares raw samples and profile predictions. Clear and rotate a stick around its edge to fill 32 directions. With output active, the input worker reports its observed timing and last sent axes. These are neither end-to-end latency nor independent game readback.
+
+![PadScope](PadScope.png)
+
+## Profile setup
+
+Use **Create from preset** for a starting layout. Give it a unique name and save. Link to pad remembers the profile name locally by device ID. Relink after renaming. Device links are stored in interface preferences outside the profile backup. Earlier profiles load with the new features off. Back up before downgrading because earlier versions ignore new settings.
+
+Under **Advanced sticks and two-stage triggers**, set independent axial or radial shaping, vertical scaling, rotation, noise filtering and Bézier control points. Hair mode fires from movement. Hip delays the first stage. Exclusive replaces the first action on full pull when an extra action is set. Button debounce is off by default.
+
+Macro triggers include directions, modifiers, double taps within 300 ms and holds of 450 ms. Add LED steps with automatic lighting enabled. Battery status, next profile and rumble shortcuts target the primary slot. Gyro toggle lasts until a profile change. Touchpad pointer mode supports two-finger scrolling and optional inertia. Touch to stick uses one contact for right-stick position.
+
 ## Output options
 
-Xbox 360 is the default. The virtual PlayStation layout uses Linux evdev without a raw HID interface. If SDL cannot see it, set `SDL_JOYSTICK_HIDAPI_PS4=0` for that game (Steam launch option `SDL_JOYSTICK_HIDAPI_PS4=0 %command%`). Native mode leaves the physical pad available and skips mapping. Keyboard and mouse mode skips virtual gamepad creation.
+Xbox 360 is the default. The evdev PlayStation layout uses Linux evdev without a raw HID interface. If SDL cannot see it, set `SDL_JOYSTICK_HIDAPI_PS4=0` for that game (Steam launch option `SDL_JOYSTICK_HIDAPI_PS4=0 %command%`). Native mode leaves the physical pad available and skips mapping. Keyboard and mouse mode skips virtual gamepad creation.
 
-DSU streams the primary controller to local emulator clients via UDP 127.0.0.1 port 26760. Enable only when wanted. Other local applications can subscribe while active. The server uses a synthetic address and expires inactive subscribers after five seconds.
+**Hardware and reconnect** offers a 30-second virtual slot hold for Xbox or evdev output on a single controller. It releases inputs while waiting for the same device. Joy-Con joining requires exactly one opposite controller. Pair both in Linux first. DSU enumerates pads when the stream starts. Restart the stream if the pad set changes.
+
+**Extended USB HID** is experimental and requires access to /dev/uhid and a wired DS4. It uses the connected controller descriptor, maps controls and retains touch and sensor bytes. No permissions are changed by the app. Prefer Xbox or evdev if unavailable. Do not run the GUI as root.
+
+Under Output Slots, DSU streams the primary controller, or optionally up to four connected controllers, to local emulator clients via UDP 127.0.0.1 (default port 26760). Enable only when wanted. Other local applications can subscribe while active. The server uses a synthetic address and expires inactive subscribers after five seconds.
 
 ## Motion, sticks and actions
 
-Stick tuning includes anti-dead zones, custom response points, travel limits and snapback filtering. A held shift button can change mappings. Triggers offer independent ranges, curves and full-pull actions. Advanced motion includes smoothing, steering, Flick Stick and touch regions. Match counts per turn to the game. Test changes in preview before enabling output.
+Stick tuning includes anti-dead zones, custom response points, travel limits and snapback filtering. Two held shift layers can change mappings. The second takes precedence. Triggers offer independent ranges, curves and full-pull actions. Advanced motion includes smoothing, steering, Flick Stick and touch regions. Match counts per turn to the game. Test changes in preview before enabling output.
 
 
 - **Center test** measures the maximum raw offset in a ten-second window after a two-second delay. Release each stick from several angles and compare. Raw percentages measure Euclidean distance from (127.5,127.5) divided by 127.5. They can exceed 100% at the corners.
@@ -36,15 +58,15 @@ Stick tuning includes anti-dead zones, custom response points, travel limits and
 - **Gyro & touchpad** offers a stationary gyro sample, adjustable noise threshold, sensitivity and an activation button. Full motion reports are required. Mouse source choices include the right stick, gyro and touchpad. Turn on gyro aim when choosing gyro mouse. Right-stick mouse consumes the virtual right stick. Native touchpad movement may coexist with mapped gestures. Taps and directional swipes send a 90 ms press.
 - **Controls** can send Xbox inputs, keyboard letters, digits, arrows, modifiers and common controls, or five mouse buttons. Inputs go to the active desktop application. Stop output before switching to sensitive applications. Off disables a source. Trigger thresholds are adjustable. Assignment of multiple sources to one output is combined.
 - **Macros** records controller buttons only, including chords and D-pad directions using the current mapping. Finish recording and review the automatically chosen trigger. No system keyboard input is read. Choose Once, Hold to repeat while down, Toggle to repeat until pressed again, or trigger on release. Use Off for pauses. Maximum 16 sequences per profile and 32 steps at 20–3000 ms each. Distinct triggers are required. Stop releases held output. Macros run only with output active. Follow the game's rules.
-- **Light bar & rumble** can send an RGB command to a DualShock 4 and test both motors separately. RGB is manually applied per session. Restoration on exit is best effort. Rumble intensity scales new Linux FF_RUMBLE uploads. DualSense support excludes adaptive trigger effects, advanced haptics, light bar and extra buttons.
+- **Light bar & rumble** can send an RGB command to a DualShock 4 and test both motors separately. Manual RGB is available when stopped. Opt into profile lighting for automatic changes. Restoration on exit is best effort. Rumble intensity scales new Linux FF_RUMBLE uploads. DualSense RGB and basic trigger resistance are experimental. Advanced haptics and extra buttons are unsupported.
 
 ## Games and controllers
 
-Enter exact executable or Linux process names separated by commas under **Auto Profiles**. Duplicate names block saving and starting. Move up changes priority. A worker checks the current user's running process names once a second while primary output is enabled. Among multiple matches it prefers an identifiable focused X11 window, then list order. The optional KDE helper tries KWin focus over session D-Bus and falls back to process matching if unavailable. Steam IDs are best effort. Add an executable rule if a launch lacks Steam metadata. Process matching reads selected local process information including paths and arguments for supported launchers. Minimized games can match. Proton may expose shortened names. Avoid matching generic launchers. A switch releases pending mapped inputs, cancels macros and retains the virtual gamepad when the output type stays the same.
+Enter exact executable or Linux process names separated by commas under **Auto Profiles**. Duplicate names block saving and starting. Move up changes priority. A worker checks the current user's running process names once a second while primary output is enabled. Among multiple matches it prefers an identifiable focused X11 window, then list order. Require focus limits an individual rule to confirmed foreground matches. Choose a neutral fallback profile because fallback remains active even without a match. The optional KDE helper tries KWin focus over session D-Bus and falls back to process matching if unavailable. Steam IDs are best effort. Add an executable rule if a launch lacks Steam metadata. Process matching reads selected local process information including paths and arguments for supported launchers. Minimized games can match. Proton may expose shortened names. Avoid matching generic launchers. A switch releases pending mapped inputs, cancels macros and retains the virtual gamepad when the output type stays the same.
 
 **Output Slots** offers up to four controllers. The primary pad gets live monitoring, automatic profiles and same-identity resume. Stop while waiting cancels resume. Starting a second DS4Linux output worker for the same device is blocked. Slots 2–4 have separate Start/Stop and use a snapshot of the chosen profile. They try to resume on same-identity reconnect. Restart to load changes. Stop all also shuts down DSU. Exiting the application releases every slot.
 
-Sony DualShock 4 V1/V2 and standard DualSense/Edge reports are recognized. Pair via the desktop Bluetooth settings. For initial DS4 pairing, disconnect USB and hold Share and PS until the light flashes quickly. Minimal Bluetooth packets only carry basic controls. Linux permissions must grant access to the controller's hidraw, gamepad event device and /dev/uinput for output. No pairing, permission or system service changes are made.
+Sony DualShock 4 V1/V2 and standard DualSense/Edge reports are recognized. Pair via the desktop Bluetooth settings. For initial DS4 pairing, disconnect USB and hold Share and PS until the light flashes quickly. Minimal Bluetooth packets only carry basic controls. Linux permissions must grant access to the controller's hidraw, gamepad event device and /dev/uinput for output. Optional idle disconnect uses bluetoothctl. It is disabled by default. Pairing and permissions stay under desktop control.
 
 ## Desktop
 

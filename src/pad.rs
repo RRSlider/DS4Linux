@@ -120,6 +120,10 @@ impl History {
 }
 pub fn model(pid: u16) -> Option<&'static str> {
     match pid {
+        0x268 => Some("DualShock 3"),
+        0x1000 | 0x1007 | 0x1004 => Some("Razer Raiju"),
+        0xd01 | 0xd02 | 0xd08 => Some("Nacon Revolution"),
+        0xee | 0x84 => Some("Hori PS4"),
         0x2009 => Some("Switch Pro"),
         0x2006 => Some("Joy-Con L"),
         0x2007 => Some("Joy-Con R"),
@@ -131,6 +135,9 @@ pub fn model(pid: u16) -> Option<&'static str> {
     }
 }
 fn parse_for(pid: u16, b: &[u8]) -> Option<Frame> {
+    if pid == 0x268 {
+        return crate::hardware::ds3(b);
+    }
     if matches!(pid, 0x2006 | 0x2007 | 0x2009) {
         if b.len() < 13 || !matches!(b[0], 0x30 | 0x21) {
             return None;
@@ -197,6 +204,8 @@ fn parse_for(pid: u16, b: &[u8]) -> Option<Frame> {
     Frame::parse(&normalized)
 }
 pub struct Device {
+    pub rejected: u64,
+    pub usb: [u8; 64],
     pub pid: u16,
     pub bt: bool,
     pub identity: String,
@@ -229,15 +238,23 @@ impl Device {
                 .unwrap_or_default()
                 .to_owned();
             let bt = id.starts_with("HID_ID=0005:");
-            let nin = id.contains(":0000057E:");
-            if (!bt && !id.starts_with("HID_ID=0003:")) || (!nin && !id.contains(":0000054C:")) {
+            if path
+                .canonicalize()
+                .is_ok_and(|p| p.starts_with("/sys/devices/virtual/misc/uhid"))
+            {
+                continue;
+            }
+            if !bt && !id.starts_with("HID_ID=0003:") {
                 continue;
             }
             let Some(pid) = id
                 .rsplit(':')
                 .next()
                 .and_then(|p| u16::from_str_radix(p, 16).ok())
-                .filter(|p| model(*p).is_some() && nin == matches!(p, 0x2006 | 0x2007 | 0x2009))
+                .filter(|p| {
+                    model(*p).is_some()
+                        && id.contains(&format!(":{:08X}:", crate::hardware::vendor(*p)))
+                })
             else {
                 continue;
             };
@@ -264,6 +281,8 @@ impl Device {
                 .ok()
                 .and_then(|mut d| d.next()?.ok().map(|e| e.path()));
             return Ok(Self {
+                rejected: 0,
+                usb: [0; 64],
                 pid,
                 identity,
                 bt,
@@ -278,6 +297,24 @@ impl Device {
             "Connect a DualShock 4 or DualSense via USB or Bluetooth",
         ))
     }
+    pub fn disconnect_bt(&self) -> io::Result<()> {
+        if !self.bt
+            || self.identity.len() != 17
+            || !self
+                .identity
+                .split(':')
+                .all(|x| x.len() == 2 && x.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(io::Error::other("Bluetooth address unavailable"));
+        }
+        let addr = self.identity.to_uppercase();
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("/usr/bin/bluetoothctl")
+                .args(["--timeout", "5", "disconnect", &addr])
+                .output();
+        });
+        Ok(())
+    }
     pub fn power(&self) -> Option<String> {
         let p = self.battery.as_ref()?;
         Some(format!(
@@ -288,13 +325,18 @@ impl Device {
     }
     pub fn next(&mut self) -> io::Result<Option<Frame>> {
         let mut b = [0; 128];
-        match self.file.read(&mut b) {
+        let res = self.file.read(&mut b);
+        if matches!(res, Ok(64)) {
+            self.usb.copy_from_slice(&b[..64]);
+        }
+        match res {
             Ok(n) if n > 0 && self.pid >= 0x2000 && !matches!(b[0], 0x21 | 0x30) => Ok(None),
             Ok(78)
                 if self.bt
                     && matches!(b[0], 0x11 | 0x31)
                     && crc(0xa1, &b[..74]).to_le_bytes() != b[74..78] =>
             {
+                self.rejected += 1;
                 Ok(None)
             }
             Ok(n) => parse_for(self.pid, &b[..n]).map(Some).ok_or_else(|| {
