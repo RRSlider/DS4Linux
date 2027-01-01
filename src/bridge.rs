@@ -31,7 +31,7 @@ pub const SRC: [&str; 18] = [
     "Down",
     "Left",
 ];
-pub const DEST: [&str; 70] = [
+pub const DEST: [&str; 82] = [
     "A",
     "B",
     "X",
@@ -102,6 +102,18 @@ pub const DEST: [&str; 70] = [
     "Key 8",
     "Key 9",
     "Key 0",
+    "Key F1",
+    "Key F2",
+    "Key F3",
+    "Key F4",
+    "Key F5",
+    "Key F6",
+    "Key F7",
+    "Key F8",
+    "Key F9",
+    "Key F10",
+    "Key F11",
+    "Key F12",
 ];
 const BTN: [u16; 11] = [304, 305, 307, 308, 310, 311, 314, 315, 316, 317, 318];
 const AXES: [u16; 8] = [0, 1, 3, 4, 2, 5, 16, 17];
@@ -130,6 +142,10 @@ pub struct Profile {
     pub lighting: crate::lighting::Settings,
     pub rgb: [u8; 3],
     pub gain: [u8; 2],
+    #[serde(default)]
+    pub swap_motors: bool,
+    #[serde(default)]
+    pub cutoff: u16,
     pub grab: bool,
     #[serde(default)]
     pub curves: [i16; 2],
@@ -147,7 +163,7 @@ impl Default for Profile {
             persistent: false,
             name: "Standard".into(),
             output_mode: 0,
-            tuning: Default::default(),
+            tuning: crate::tuning::Tuning::current(),
             actions: Default::default(),
             map: [2, 0, 1, 3, 4, 5, 15, 16, 6, 7, 9, 10, 8, 17, 11, 12, 13, 14],
             zone: [10; 2],
@@ -156,6 +172,8 @@ impl Default for Profile {
             lighting: Default::default(),
             rgb: [20, 110, 190],
             gain: [70; 2],
+            swap_motors: false,
+            cutoff: 0,
             grab: true,
             curves: [0; 2],
             flip_x: [false; 2],
@@ -221,7 +239,10 @@ impl Bank {
         Ok(p.join("padscope/profiles.json"))
     }
     pub fn load(path: &Path) -> io::Result<Self> {
-        let b: Self = serde_json::from_slice(&fs::read(path)?)?;
+        let mut b: Self = serde_json::from_slice(&fs::read(path)?)?;
+        for p in &mut b.list {
+            p.tuning.upgrade();
+        }
         if b.index >= b.list.len()
             || b.list.iter().any(|p| {
                 p.curves.iter().any(|n| !(-75..=150).contains(n))
@@ -291,6 +312,14 @@ impl Profile {
     pub fn mapped(&self, f: Frame) -> ([i32; 19], u64) {
         let mut out = [0; 19];
         let mut b = [0; DEST.len()];
+        for i in 0..2 {
+            if self.tuning.outer[i] != 17 {
+                let [x, y] = self.tuning.precise[i].stick(self, i, f);
+                if x.hypot(y) >= self.tuning.radius[i] as f32 / 100. {
+                    b[self.tuning.outer[i]] = 255;
+                }
+            }
+        }
         for (i, &dst) in self.tuning.bindings(self, f).iter().enumerate() {
             let v = match i {
                 6 | 7 => {
@@ -474,7 +503,7 @@ fn feedback(
     v: &mut VirtualDevice,
     d: &mut Device,
     slots: &mut [Option<FFEffect>; 8],
-    gain: [u8; 2],
+    p: &Profile,
 ) -> io::Result<()> {
     let mut fd = libc::pollfd {
         fd: v.as_raw_fd(),
@@ -505,6 +534,13 @@ fn feedback(
                     weak_magnitude,
                 } = &mut data.kind
                 {
+                    if p.swap_motors {
+                        std::mem::swap(strong_magnitude, weak_magnitude);
+                    }
+                    if p.cutoff > 0 && (data.replay.length == 0 || data.replay.length > p.cutoff) {
+                        data.replay.length = p.cutoff;
+                    }
+                    let gain = p.gain;
                     *strong_magnitude = (*strong_magnitude as u32 * gain[0] as u32 / 100) as u16;
                     *weak_magnitude = (*weak_magnitude as u32 * gain[1] as u32 / 100) as u16;
                     let result = if let Some(effect) = slots[i].as_mut() {
@@ -528,7 +564,7 @@ fn feedback(
             EventSummary::ForceFeedback(_, id, n) => {
                 if let Some(Some(effect)) = slots.get_mut(id.0 as usize) {
                     if n > 0 {
-                        effect.play(n)?
+                        effect.play(if p.cutoff > 0 { 1 } else { n })?
                     } else {
                         effect.stop()?
                     }
@@ -639,6 +675,7 @@ impl Bridge {
                 let mut p = p;
                 let mut engine = crate::actions::Engine::default();
                 let mut slots = std::array::from_fn(|_| None);
+                let mut macro_fx = None;
                 let mut prev = [i32::MIN; 19];
                 let mut last = Instant::now();
                 while let Err(mpsc::TryRecvError::Empty) = rx.try_recv() {
@@ -675,6 +712,7 @@ impl Bridge {
                                 pair = Some(crate::hardware::Pair::new(&raw, next.grab)?)
                             }
                         }
+                        drop(macro_fx.take());
                         engine = crate::actions::Engine::default();
                         lights = Default::default();
                         p = next;
@@ -694,6 +732,7 @@ impl Bridge {
                                 engine = Default::default();
                                 lights = Default::default();
                                 slots = std::array::from_fn(|_| None);
+                                drop(macro_fx.take());
                                 drop(resistance.take());
                                 let id = raw.identity.clone();
                                 let pid = raw.pid;
@@ -757,6 +796,24 @@ impl Bridge {
                             continue;
                         }
                         let out = engine.process(&p, f, last);
+                        if let Some((mut levels, ms)) = engine.rumble {
+                            if p.swap_motors {
+                                levels.swap(0, 1)
+                            }
+                            for (i, n) in levels.iter_mut().enumerate() {
+                                *n = (*n as u16 * p.gain[i] as u16 / 100) as u8;
+                            }
+                            drop(macro_fx.take());
+                            macro_fx = pulse_for(
+                                &raw,
+                                levels,
+                                if p.cutoff > 0 { ms.min(p.cutoff) } else { ms },
+                            )
+                            .ok();
+                        }
+                        if !engine.vibrating {
+                            drop(macro_fx.take());
+                        }
                         for &action in &engine.events {
                             if action == 2 {
                                 p.actions.gyro = !p.actions.gyro;
@@ -774,7 +831,7 @@ impl Bridge {
                         }
                     }
                     if let Some(dev) = v.as_mut() {
-                        feedback(dev, &mut d, &mut slots, p.gain)?;
+                        feedback(dev, &mut d, &mut slots, &p)?;
                     }
                     thread::sleep(Duration::from_millis(1));
                 }
@@ -810,14 +867,14 @@ impl Drop for Bridge {
     }
 }
 pub fn pulse(src: &pad::Device, gain: [u8; 2]) -> io::Result<FFEffect> {
+    pulse_for(src, gain, 300)
+}
+fn pulse_for(src: &pad::Device, gain: [u8; 2], length: u16) -> io::Result<FFEffect> {
     let mut dev = physical(src)?;
     let mut fx = dev.upload_ff_effect(FFEffectData {
         direction: 0,
         trigger: FFTrigger::default(),
-        replay: FFReplay {
-            length: 300,
-            delay: 0,
-        },
+        replay: FFReplay { length, delay: 0 },
         kind: FFEffectKind::Rumble {
             strong_magnitude: gain[0] as u16 * 655,
             weak_magnitude: gain[1] as u16 * 655,
@@ -1177,4 +1234,18 @@ fn rename_link() {
     let k = p.link_key();
     p.name = "Changed".into();
     assert_eq!(k, p.link_key());
+}
+
+#[test]
+fn outer_key() {
+    let mut p = Profile::default();
+    p.tuning.outer[0] = 81;
+    assert_eq!(
+        p.mapped(Frame {
+            axis: [255, 128, 128, 128],
+            ..Default::default()
+        })
+        .1,
+        1u64 << 63
+    );
 }

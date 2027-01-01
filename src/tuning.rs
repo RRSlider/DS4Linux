@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tuning {
+    pub extended_keys: bool,
+    pub outer: [usize; 2],
+    pub radius: [u8; 2],
     pub precise: [crate::precision::Precision; 2],
     pub debounce: u8,
     pub anti: [u8; 2],
@@ -27,6 +30,9 @@ pub struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         Self {
+            extended_keys: false,
+            outer: [17; 2],
+            radius: [90; 2],
             precise: Default::default(),
             debounce: 0,
             anti: [0; 2],
@@ -47,8 +53,26 @@ impl Default for Tuning {
     }
 }
 impl Tuning {
+    pub fn current() -> Self {
+        Self {
+            extended_keys: true,
+            ..Default::default()
+        }
+    }
+    pub fn upgrade(&mut self) {
+        if !self.extended_keys {
+            for k in self.layer.iter_mut().chain(self.alternate.iter_mut()) {
+                if *k == 70 {
+                    *k = DEST.len()
+                }
+            }
+        }
+        self.extended_keys = true;
+    }
     pub fn valid(&self) -> bool {
-        self.second <= 14
+        self.outer.iter().all(|&x| x < DEST.len())
+            && self.radius.iter().all(|x| (1..=100).contains(x))
+            && self.second <= 14
             && self.alternate.iter().all(|&v| v <= DEST.len())
             && self.shift <= 14
             && self.layer.iter().all(|&v| v <= DEST.len())
@@ -147,6 +171,23 @@ pub fn edit(ui: &mut Ui, p: &mut Profile) {
                             .text("Snapback guard"),
                     );
                     t.precise[i].edit(ui);
+                    ui.horizontal(|ui| {
+                        ui.label("Outer ring");
+                        ComboBox::from_id_salt(("ring", i))
+                            .selected_text(DEST[t.outer[i]])
+                            .show_ui(ui, |ui| {
+                                for (j, n) in DEST.iter().enumerate() {
+                                    ui.selectable_value(&mut t.outer[i], j, *n);
+                                }
+                            });
+                    });
+                    if t.outer[i] != 17 {
+                        ui.add(
+                            Slider::new(&mut t.radius[i], 1..=100)
+                                .text("Activate at")
+                                .suffix("%"),
+                        );
+                    }
                     ui.add_enabled(
                         !t.precise[i].bezier,
                         Checkbox::new(&mut t.custom[i], "Custom response"),
@@ -258,4 +299,15 @@ fn snapback_timeout() {
             expected
         );
     }
+}
+
+#[test]
+fn inherit_old() {
+    let mut t = Tuning::default();
+    t.layer[2] = 70;
+    t.upgrade();
+    assert_eq!(t.layer[2], 82);
+    t.layer[2] = 70;
+    t.upgrade();
+    assert_eq!(t.layer[2], 70);
 }

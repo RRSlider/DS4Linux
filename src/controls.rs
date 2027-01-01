@@ -540,6 +540,14 @@ ui.colored_label(muted(),"Color applies for this session. Restore returns to the
             card().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.strong("Rumble intensity");
+                ui.add_enabled_ui(unlocked, |ui| {
+                    ui.checkbox(&mut p.swap_motors, "Reverse game and macro motors");
+                    ui.add(
+                        Slider::new(&mut p.cutoff, 0..=5000)
+                            .text("Effect limit in ms • 0 disables")
+                            .suffix(" ms"),
+                    );
+                });
                 for i in 0..2 {
                     ui.horizontal(|ui| {
                         ui.add_enabled(

@@ -11,6 +11,8 @@ use std::{
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Step {
     #[serde(default)]
+    pub rumble: [u8; 2],
+    #[serde(default)]
     pub led: Option<[u8; 3]>,
     #[serde(default)]
     pub chord: Vec<usize>,
@@ -35,6 +37,10 @@ pub struct Sequence {
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Actions {
+    #[serde(default = "hold_default")]
+    pub hold_ms: u16,
+    #[serde(default = "double_default")]
+    pub double_ms: u16,
     #[serde(default)]
     pub overlap: bool,
     #[serde(default)]
@@ -55,9 +61,17 @@ pub struct Actions {
     pub touch: [usize; 6],
     pub sequences: Vec<Sequence>,
 }
+fn hold_default() -> u16 {
+    450
+}
+fn double_default() -> u16 {
+    300
+}
 impl Default for Actions {
     fn default() -> Self {
         Self {
+            hold_ms: 450,
+            double_ms: 300,
             overlap: false,
             foreground: false,
             game: String::new(),
@@ -91,7 +105,8 @@ impl Actions {
                     && s.trigger.special <= 4
                     && s.steps.len() <= 32
                     && s.steps.iter().all(|k| {
-                        k.chord.len() < 18
+                        k.rumble.iter().all(|&v| v <= 100)
+                            && k.chord.len() < 18
                             && k.chord.iter().all(|v| *v < DEST.len())
                             && k.key < DEST.len()
                             && (20..=3000).contains(&k.ms)
@@ -145,6 +160,9 @@ pub struct Engine {
     pressed: [Option<Instant>; 16],
     tapped: [Option<Instant>; 16],
     pub events: Vec<usize>,
+    pub rumble: Option<([u8; 2], u16)>,
+    pub vibrating: bool,
+    previous_step: Option<(usize, usize, u64)>,
     pub led: Option<[u8; 3]>,
     latched: bool,
     flick: crate::motion::Flick,
@@ -215,14 +233,16 @@ impl Engine {
                     self.pressed[i] = Some(now)
                 }
                 fire = on
-                    && self.pressed[i]
-                        .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(450));
+                    && self.pressed[i].is_some_and(|t| {
+                        now.duration_since(t) >= Duration::from_millis(a.hold_ms.into())
+                    });
                 if !on || fire {
                     self.pressed[i] = None
                 }
             } else if s.trigger.double && fire {
-                fire = self.tapped[i]
-                    .is_some_and(|t| now.duration_since(t) <= Duration::from_millis(300));
+                fire = self.tapped[i].is_some_and(|t| {
+                    now.duration_since(t) <= Duration::from_millis(a.double_ms.into())
+                });
                 self.tapped[i] = if fire { None } else { Some(now) };
             }
             if fire {
@@ -261,6 +281,8 @@ impl Engine {
             self.last_axis[j] = val;
         }
         self.delta = [0; 2];
+        self.rumble = None;
+        let mut step = None;
         self.playing.retain(|&(i, start)| {
             let mut elapsed = now.duration_since(start).as_millis() as u64;
             let seq = &a.sequences[i];
@@ -270,8 +292,20 @@ impl Engine {
             if matches!(seq.mode, 1 | 2) {
                 elapsed %= seq.steps.iter().map(|s| s.ms).sum::<u64>().max(1);
             }
-            for k in &seq.steps {
+            for (j, k) in seq.steps.iter().enumerate() {
                 if elapsed < k.ms {
+                    if k.rumble != [0; 2] {
+                        let id = (
+                            i,
+                            j,
+                            now.duration_since(start).as_millis() as u64
+                                / seq.steps.iter().map(|s| s.ms).sum::<u64>().max(1),
+                        );
+                        step = Some(id);
+                        if self.previous_step != step {
+                            self.rumble = Some((k.rumble, (k.ms - elapsed) as u16));
+                        }
+                    }
                     if k.led.is_some() {
                         self.led = k.led;
                     }
@@ -285,6 +319,8 @@ impl Engine {
             }
             false
         });
+        self.previous_step = step;
+        self.vibrating = step.is_some();
         let dt = self.time.replace(now).map_or(0.004, |t| {
             now.duration_since(t).as_secs_f32().clamp(0.001, 0.05)
         });
@@ -522,6 +558,10 @@ pub fn editor(
         ui.label("Touch gestures send a 90 ms button press. Linux mouse handling is separate.");
     } else {
         ui.strong("Button sequences");
+        ui.horizontal_wrapped(|ui| {
+            ui.add(Slider::new(&mut a.hold_ms, 100..=2000).text("Hold ms"));
+            ui.add(Slider::new(&mut a.double_ms, 100..=800).text("Double tap ms"));
+        });
         ui.checkbox(
             &mut a.overlap,
             "Allow normal and timed actions to fire together",
@@ -568,7 +608,7 @@ pub fn editor(
                     if seq.trigger.modifier == Some(seq.source) {
                         seq.trigger.modifier = None;
                     }
-                    if ui.checkbox(&mut seq.trigger.long, "Hold 450 ms").changed() {
+                    if ui.checkbox(&mut seq.trigger.long, "Long press").changed() {
                         seq.trigger.double = false;
                     }
                     if ui.checkbox(&mut seq.trigger.double, "Double tap").changed() {
@@ -643,6 +683,17 @@ pub fn editor(
                     });
                 }
                 for (j, k) in seq.steps.iter_mut().enumerate() {
+                    ui.push_id(("rumble", j), |ui| {
+                        ui.collapsing(format!("Step {} motors", j + 1), |ui| {
+                            for (i, v) in k.rumble.iter_mut().enumerate() {
+                                ui.add(
+                                    Slider::new(v, 0..=100)
+                                        .text(["Heavy", "Light"][i])
+                                        .suffix("%"),
+                                );
+                            }
+                        });
+                    });
                     if !k.chord.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(format!("With step {}", j + 1));
@@ -667,6 +718,7 @@ pub fn editor(
                 {
                     seq.steps.push(Step {
                         led: None,
+                        rumble: [0; 2],
                         chord: vec![],
                         key: 17,
                         ms: 100,
@@ -689,18 +741,21 @@ pub fn editor(
                 steps: vec![
                     Step {
                         led: None,
+                        rumble: [0; 2],
                         chord: vec![],
                         key: 0,
                         ms: 100,
                     },
                     Step {
                         led: None,
+                        rumble: [0; 2],
                         chord: vec![],
                         key: 17,
                         ms: 80,
                     },
                     Step {
                         led: None,
+                        rumble: [0; 2],
                         chord: vec![],
                         key: 1,
                         ms: 100,
@@ -738,18 +793,21 @@ mod tests {
             steps: vec![
                 Step {
                     led: None,
+                    rumble: [0; 2],
                     chord: vec![],
                     key: 1,
                     ms: 50,
                 },
                 Step {
                     led: None,
+                    rumble: [0; 2],
                     chord: vec![],
                     key: 17,
                     ms: 40,
                 },
                 Step {
                     led: None,
+                    rumble: [0; 2],
                     chord: vec![],
                     key: 2,
                     ms: 80,
@@ -893,6 +951,7 @@ fn audit_p0() {
             source: 1,
             steps: vec![Step {
                 led: None,
+                rumble: [0; 2],
                 chord: vec![],
                 key: 0,
                 ms: 50
@@ -999,6 +1058,7 @@ impl Recorder {
             if self.steps.len() < 32 {
                 self.steps.push(Step {
                     led: None,
+                    rumble: [0; 2],
                     key: old.first().copied().unwrap_or(17),
                     chord: old.iter().copied().skip(1).collect(),
                     ms: now

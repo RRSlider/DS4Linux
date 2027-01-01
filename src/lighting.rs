@@ -30,6 +30,11 @@ pub enum Effect {
 #[serde(default)]
 pub struct Settings {
     pub mode: Mode,
+    pub palette: [Rgb; 3],
+    pub saturation: u8,
+    pub battery_wheel: bool,
+    pub priority: bool,
+    pub cadence: bool,
     pub low: Rgb,
     mid: Rgb,
     pub warning: Rgb,
@@ -50,6 +55,11 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mode: Mode::Driver,
+            palette: [[250, 55, 60], [55, 225, 120], [210, 80, 255]],
+            saturation: 100,
+            battery_wheel: false,
+            priority: false,
+            cadence: false,
             low: [250, 45, 40],
             mid: [230, 172, 25],
             warning: [255, 30, 0],
@@ -87,11 +97,17 @@ impl Settings {
         let wheel = || {
             let h = (t / self.period.max(1) as f32 * if self.reverse { -6. } else { 6. })
                 .rem_euclid(6.);
-            std::array::from_fn(|i| {
+            let c = std::array::from_fn(|i| {
                 (((h + 6. - 2. * i as f32) % 6. - 3.).abs() - 1.)
                     .clamp(0., 1.)
                     .mul_add(255., 0.) as u8
-            })
+            });
+            let c = blend([255; 3], c, self.saturation.min(100) as f32 / 100.);
+            if self.battery_wheel {
+                blend([0; 3], c, s.battery.unwrap_or(100).max(5) as f32 / 100.)
+            } else {
+                c
+            }
         };
         let mut c = match self.mode {
             Mode::Driver => return None,
@@ -99,7 +115,9 @@ impl Settings {
             Mode::Game | Mode::Static => base,
             Mode::Rainbow => wheel(),
             Mode::Reactive => blend(base, self.react, s.activity.clamp(0., 1.)),
-            Mode::Player => [base, [250, 55, 60], [55, 225, 120], [210, 80, 255]][s.slot.min(3)],
+            Mode::Player => {
+                [base, self.palette[0], self.palette[1], self.palette[2]][s.slot.min(3)]
+            }
             Mode::Battery => match s.battery {
                 Some(x) if x <= 50 => blend(self.low, self.mid, x as f32 / 50.),
                 Some(x) => blend(self.mid, base, (x - 50) as f32 / 50.),
@@ -121,14 +139,22 @@ impl Settings {
             Effect::Pulse => blend([0; 3], color, 0.55 - 0.45 * (t * 2.).cos()),
             Effect::Rainbow => wheel(),
             Effect::Flash => {
-                if t % 2. < 0.5 {
+                let period = if self.cadence {
+                    0.5 + 1.5 * (s.battery.unwrap_or(100) as f32 / self.warn.max(1) as f32).min(1.)
+                } else {
+                    2.
+                };
+                if t % period < period * 0.25 {
                     color
                 } else {
                     [0; 3]
                 }
             }
         };
-        if let Some(a) = s.action {
+        if let Some(a) = s
+            .action
+            .filter(|_| !(self.priority && effect != Effect::Normal))
+        {
             c = a
         }
         if self.stall > 0 && s.lag {
@@ -189,10 +215,12 @@ impl Driver {
         if cfg.stall > 0 && gap.as_millis() > cfg.stall as u128 {
             self.lag = Some(now + Duration::from_millis(450))
         }
-        if self.next.is_some_and(|n| now < n) || self.error.is_some() {
+        if (action == self.state.action && self.next.is_some_and(|n| now < n))
+            || self.error.is_some()
+        {
             return;
         }
-        self.next = Some(now + Duration::from_millis(40));
+        self.next = Some(now + Duration::from_millis(if action.is_some() { 8 } else { 40 }));
         if self.power.is_none_or(|n| now >= n) {
             self.power = Some(now + Duration::from_secs(3));
             let b = d.power().unwrap_or_default();
@@ -255,7 +283,8 @@ pub fn editor(ui: &mut Ui, p: &mut Profile, sim: &mut State, enabled: bool) {
             return;
         }
 if l.mode==Mode::Game{ui.label("Game color requires Extended USB HID output. Base color is used until a game sends RGB.");}
-        if l.mode == Mode::Off {
+        if l.mode==Mode::Player{ui.horizontal_wrapped(|ui|{for(i,c)in l.palette.iter_mut().enumerate(){ui.label(format!("P{}",i+2));ui.color_edit_button_srgb(c);}});}
+if l.mode == Mode::Off {
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -280,7 +309,7 @@ if l.mode==Mode::Game{ui.label("Game color requires Extended USB HID output. Bas
                     .text("Rainbow cycle")
                     .suffix(" s"),
             );
-            ui.checkbox(&mut l.reverse, "Reverse");
+            ui.checkbox(&mut l.reverse, "Reverse");ui.add(Slider::new(&mut l.saturation,0..=100).text("Saturation"));ui.checkbox(&mut l.battery_wheel,"Rainbow brightness follows battery");ui.checkbox(&mut l.cadence,"Faster flash at low charge");ui.checkbox(&mut l.priority,"Power effects override game and macro colors");
         });
         ui.horizontal_wrapped(|ui| {
             ui.add(
@@ -378,4 +407,27 @@ fn usb_light_cycle() -> std::io::Result<()> {
     delay();
     assert_eq!(w.stats.lock().unwrap().color, Some([0; 3]));
     w.end()
+}
+
+#[test]
+fn wheel_options() {
+    let mut l = Settings {
+        mode: Mode::Rainbow,
+        saturation: 0,
+        brightness: 100,
+        battery_wheel: true,
+        ..Default::default()
+    };
+    let s = State {
+        battery: Some(25),
+        ..Default::default()
+    };
+    let c = l.color([0; 3], 0., s).unwrap();
+    assert_eq!(c[0], c[2]);
+    assert!((63..=64).contains(&c[0]));
+    l.mode = Mode::Player;
+    assert_eq!(
+        l.color([0; 3], 0., State { slot: 2, ..s }),
+        Some(l.palette[1])
+    );
 }

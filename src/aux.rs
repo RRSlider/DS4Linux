@@ -3,7 +3,7 @@ use std::io;
 pub const CODES: &[u16] = &[
     272, 273, 274, 275, 276, 57, 28, 1, 15, 42, 29, 56, 103, 108, 105, 106, 30, 48, 46, 32, 18, 33,
     34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44, 2, 3, 4, 5, 6,
-    7, 8, 9, 10, 11,
+    7, 8, 9, 10, 11, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88,
 ];
 #[derive(Default)]
 pub struct Output {
@@ -43,6 +43,7 @@ impl Output {
                     .filter(|&&v| v < crate::bridge::DEST.len()),
             )
             .chain(p.tuning.full.iter())
+            .chain(p.tuning.outer.iter())
             .chain(p.actions.motion.taps.iter())
             .chain(p.actions.touch.iter())
             .chain(p.actions.sequences.iter().flat_map(|s| {
