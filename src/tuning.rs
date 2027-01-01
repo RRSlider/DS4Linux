@@ -92,7 +92,13 @@ impl Tuning {
     pub fn trigger(&self, i: usize, val: u8) -> u8 {
         let x = val.saturating_sub(self.trigger_min[i]) as f32
             / (self.trigger_max[i] - self.trigger_min[i]) as f32;
-        (x.min(1.).powf(1. + self.trigger_curve[i] as f32 / 100.) * 255.).round() as u8
+        if val >= self.trigger_max[i] {
+            255
+        } else {
+            (x.powf(1. + self.trigger_curve[i] as f32 / 100.) * 255.)
+                .round()
+                .min(254.) as u8
+        }
     }
     pub fn curve(&self, i: usize, t: f32, power: i16) -> f32 {
         if t <= 0. {

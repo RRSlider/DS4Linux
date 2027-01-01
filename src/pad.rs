@@ -1,3 +1,4 @@
+#[cfg(not(windows))]
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
@@ -203,6 +204,7 @@ fn parse_for(pid: u16, b: &[u8]) -> Option<Frame> {
     normalized[35..43].copy_from_slice(&c[32..40]);
     Frame::parse(&normalized)
 }
+#[cfg(not(windows))]
 pub struct Device {
     pub rejected: u64,
     pub usb: [u8; 64],
@@ -214,6 +216,7 @@ pub struct Device {
     file: File,
     battery: Option<PathBuf>,
 }
+#[cfg(not(windows))]
 impl Device {
     pub fn lock_output(&mut self) -> io::Result<()> {
         self.file
@@ -442,4 +445,22 @@ fn nintendo() {
     assert_eq!(f.buttons, 2 | (1 << 14));
     assert_eq!(f.axis, [128, 127, 128, 127]);
     assert!(f.basic)
+}
+
+#[cfg(windows)]
+#[path = "win_pad.rs"]
+mod windows_hid;
+#[cfg(windows)]
+pub use windows_hid::Device;
+impl Device {
+    pub fn rejected_count(&self) -> u64 {
+        #[cfg(windows)]
+        {
+            self.rejected.get()
+        }
+        #[cfg(not(windows))]
+        {
+            self.rejected
+        }
+    }
 }

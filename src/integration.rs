@@ -3,17 +3,22 @@ use crate::{
     pad::{model, Device},
 };
 use eframe::egui::*;
+#[cfg(windows)]
+use std::time::{Duration, Instant};
+#[cfg(not(windows))]
 use std::{
     fs,
     io::{self, Write},
     path::PathBuf,
     time::{Duration, Instant},
 };
+#[cfg(not(windows))]
 pub struct Tray(
     pub Context,
     pub std::sync::mpsc::Sender<()>,
     pub std::sync::mpsc::Sender<()>,
 );
+#[cfg(not(windows))]
 impl Tray {
     fn show(&self) {
         for cmd in [
@@ -26,6 +31,7 @@ impl Tray {
         self.0.request_repaint()
     }
 }
+#[cfg(not(windows))]
 impl ksni::Tray for Tray {
     fn title(&self) -> String {
         "DS4Linux".into()
@@ -78,6 +84,7 @@ impl ksni::Tray for Tray {
         ]
     }
 }
+#[cfg(not(windows))]
 pub fn startup(on: bool) -> io::Result<String> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -86,6 +93,7 @@ pub fn startup(on: bool) -> io::Result<String> {
         .ok_or(io::Error::other("Missing config path"))?;
     set_launch(config.join("autostart/ds4linux.desktop"), on)
 }
+#[cfg(not(windows))]
 fn set_launch(path: PathBuf, on: bool) -> io::Result<String> {
     let exe = std::env::current_exe()?.display().to_string();
     if exe.contains(['"', '%', '\n', '\\', '`', '$']) {
@@ -296,6 +304,7 @@ impl Slots {
     }
 }
 #[test]
+#[cfg(not(windows))]
 fn login_entry() {
     let p = std::env::temp_dir().join(format!("ds4linux-{}.desktop", std::process::id()));
     set_launch(p.clone(), true).unwrap();

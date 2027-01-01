@@ -10,6 +10,7 @@ impl Controls {
         self.fx = None;
         self.notice = "All outputs stopped".into();
     }
+    #[cfg(not(windows))]
     fn bt_stop(&mut self, d: &Device) {
         self.last_input = std::time::Instant::now();
         self.resume = None;
@@ -32,7 +33,12 @@ impl Controls {
         self.log.truncate(200);
     }
     pub fn chrome(&mut self, ctx: &Context, dev: Option<&Device>, status: &str) {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Escape)) {
+        if ctx.input_mut(|i| {
+            i.consume_key(
+                Modifiers::CTRL | Modifiers::SHIFT,
+                if cfg!(windows) { Key::F12 } else { Key::Escape },
+            )
+        }) {
             self.stop_outputs();
         }
         if !ctx.wants_keyboard_input() && !self.closing && self.recording.is_none() {
@@ -112,6 +118,7 @@ impl Controls {
                     }
                 }
             }
+            #[cfg(not(windows))]
             if d.bt
                 && self.prefs.idle_bt > 0
                 && self.last_input.elapsed().as_secs() >= 60 * self.prefs.idle_bt as u64
@@ -152,6 +159,7 @@ impl Controls {
         );
         let state = format!("{}   /   {}", summary, self.bank.list[self.current()].name);
         if state != self.state {
+            #[cfg(not(windows))]
             if self.prefs.notify
                 && !self.state.is_empty()
                 && state.split(" / ").next() != self.state.split(" / ").next()
@@ -356,6 +364,7 @@ impl Controls {
                         }
                     }
                     ui.heading("No controller connected");
+                    #[cfg(windows)]ui.label("Windows preview • You can edit profiles offline. The Desktop preset uses the right stick for pointing, Cross and Circle for clicks and the D-pad for arrows.");
                     ui.label(status);
                     ui.label("Connect a DualShock 4 or DualSense by USB or pair Wireless Controller in Bluetooth settings.");
                     return;
@@ -383,7 +392,8 @@ impl Controls {
                                 .on_hover_text(d.node.display().to_string());
                             ui.label(if d.bt { "Bluetooth" } else { "USB" });
                             ui.label(
-                                if !unlocked
+                                if !cfg!(windows)
+                                    && !unlocked
                                     && self.bank.list[idx].grab
                                     && self.bank.list[idx].output_mode != 3
                                 {
@@ -410,6 +420,10 @@ impl Controls {
                             ui.end_row();
                         });
                 });
+                #[cfg(windows)]
+                if self.bank.list[idx].name == "Desktop" {
+                    ui.label("Desktop • Right stick moves the pointer, Cross clicks, Circle right-clicks, D-pad sends arrows. Press Start to enable.");
+                }
                 ui.add_space(10.);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.readings, "Controller readings");
@@ -506,6 +520,8 @@ impl Controls {
             }
             2 => {
                 ui.heading("Auto Profiles");
+                #[cfg(windows)] ui.label("Enter Windows executable names such as game.exe separated by commas. The foreground process takes priority. Require focus to exclude minimized matches.");
+                #[cfg(not(windows))]
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Scan Steam libraries").clicked() {
                         self.games = crate::games::steam();
@@ -542,11 +558,14 @@ impl Controls {
                     }
                 });
                 ui.label("Additional slots can follow these rules with their own fallback. Stop and restart a slot after edits.");
-                ui.label("Rules accept executable names, paths, steam:AppID or RetroArch core filenames. KWin uses the focused process only.");
+                #[cfg(not(windows))]
+ui.label("Rules accept executable names, paths, steam:AppID or RetroArch core filenames. KWin uses the focused process only.");
+                #[cfg(not(windows))]
                 if self.helper.is_none() {
                     ui.label("Process fallback can keep minimized games active. Stop output before typing elsewhere.");
                 }
-                ui.label("Enter executable names separated by commas. Focused X11 games take priority, then the first running match.");
+                #[cfg(not(windows))]
+ui.label("Enter executable names separated by commas. Focused X11 games take priority, then the first running match.");
                 ui.label("Choose a fallback on Controllers. Stop output to edit rules.");
                 if ui.button("Check current match").clicked() {
                     let i = crate::actions::match_running(&self.bank.list, self.bank.index);
@@ -674,7 +693,11 @@ impl Controls {
                         ui.end_row();
                     });
                 });
-                ui.label("Ctrl+Shift+Esc stops all outputs while DS4Linux has focus.");
+                ui.label(if cfg!(windows) {
+                    "Ctrl+Shift+F12 stops all outputs while DS4Linux has focus."
+                } else {
+                    "Ctrl+Shift+Esc stops all outputs while DS4Linux has focus."
+                });
                 ui.label("Start and Stop below control slot 1. Additional slots use a snapshot of the chosen profile.");
                 self.more.panel(ui, &self.bank, &mut self.notice);
                 if ui.button("Configure output").clicked() {
@@ -684,14 +707,28 @@ impl Controls {
             }
             4 => {
                 ui.heading("Settings");
+                #[cfg(windows)]
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Windows preview • Sony HID • Xbox output requires ViGEmBus");
+                    if ui.button("Check Xbox driver").clicked() {
+                        self.notice = if vigem_client::Client::connect().is_ok() {
+                            "ViGEmBus connected".into()
+                        } else {
+                            "ViGEmBus unavailable. Desktop, Native and PadScope work without it."
+                                .into()
+                        };
+                    }
+                });
                 ui.collapsing("Compatibility and diagnostics",|ui|{
 let mut summary=format!("DS4Linux {} / {}\n",env!("CARGO_PKG_VERSION"),std::env::consts::ARCH);
-if let Some(d)=dev{summary+=&format!("{} / {} / {:.0} Hz / {} rejected reports\n",crate::pad::model(d.pid).unwrap_or("Controller"),if d.bt{"Bluetooth"}else{"USB"},rate,d.rejected);}
+if let Some(d)=dev{summary+=&format!("{} / {} / {:.0} Hz / {} rejected reports\n",crate::pad::model(d.pid).unwrap_or("Controller"),if d.bt{"Bluetooth"}else{"USB"},rate,d.rejected_count());}
+#[cfg(not(windows))]
 for (name,path)in [("Virtual input","/dev/uinput"),("Extended USB HID","/dev/uhid")]{let ok=std::fs::OpenOptions::new().read(true).write(true).open(path).is_ok();summary+=&format!("{name} access • {}\n",if ok{"available"}else{"unavailable"});}
-if let Some(w)=&self.worker{if let Ok(m)=w.stats.try_lock(){summary+=&format!("Reports {} / last gap {} µs / evdev readback {}\n",m.n,m.gap,m.readback.as_ref().is_some_and(Result::is_ok));}}
+#[cfg(not(windows))]if let Some(w)=&self.worker{if let Ok(m)=w.stats.try_lock(){summary+=&format!("Reports {} / last gap {} µs / evdev readback {}\n",m.n,m.gap,m.readback.as_ref().is_some_and(Result::is_ok));}}
 ui.monospace(&summary);if ui.button("Copy anonymous summary").clicked(){ui.ctx().copy_text(summary);}
 ui.label("No identifiers, filenames or profiles included. Virtual output can coexist with Steam Input or raw HID. Check for duplicate input in your game.");
-ui.label("Alt+1 through Alt+7 switches pages. Ctrl+Shift+Esc stops outputs here.");});
+ui.label("Alt+1 through Alt+7 switches pages. See Output Slots for the stop shortcut.");});
+                #[cfg(not(windows))]
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
                         Slider::new(&mut self.prefs.idle_bt, 0..=120)
@@ -705,6 +742,7 @@ ui.label("Alt+1 through Alt+7 switches pages. Ctrl+Shift+Esc stops outputs here.
                         }
                     }
                 });
+                #[cfg(not(windows))]
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(
@@ -729,7 +767,9 @@ ui.label("Alt+1 through Alt+7 switches pages. Ctrl+Shift+Esc stops outputs here.
                 card().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.strong("Interface");
-                    ui.checkbox(&mut self.prefs.minimized,"Start minimized when a tray is available");
+                    #[cfg(not(windows))]
+ui.checkbox(&mut self.prefs.minimized,"Start minimized when a tray is available");
+#[cfg(not(windows))]
 ui.checkbox(&mut self.prefs.notify, "Desktop notifications");
                     ui.checkbox(&mut self.readings, "Show controller readings");
                     ui.checkbox(
@@ -746,14 +786,14 @@ ui.checkbox(&mut self.prefs.notify, "Desktop notifications");
                     ui.label("Interface preferences are saved automatically.");
                     ui.separator();
                     ui.strong("Controller output");
-                    ui.add_enabled(
+                    #[cfg(not(windows))]ui.add_enabled(
                         unlocked,
                         Checkbox::new(
                             &mut self.bank.list[idx].grab,
                             "Exclusive gamepad input for this profile",
                         ),
                     );
-                    ui.label("Some games can still read the physical controller through raw HID.");
+                    ui.label("Games can also read the physical controller. Disable duplicate mappings.");
                     ui.separator();
                     ui.strong("Profile storage");
                     if let Ok(p) = Bank::path() {
@@ -772,11 +812,13 @@ Err(e)=>self.notice=e.to_string()
 }
 });
                     }
-                    ui.label("The original PadScope folder keeps previous profiles available.");
-                    self.updates.show(ui);ui.label(concat!(
+                    #[cfg(not(windows))]
+ui.label("The original PadScope folder keeps previous profiles available.");
+                    #[cfg(not(windows))]
+self.updates.show(ui);ui.label(concat!(
                         "DS4Linux   ",
                         env!("CARGO_PKG_VERSION"),
-                        "   /   Linux x86-64   /   GPL-3.0"
+                        "   /   GPL-3.0"
                     ));
                 });
             }
@@ -787,7 +829,7 @@ Err(e)=>self.notice=e.to_string()
                     ui.label(format!(
                         "{} reports    Bluetooth checksum rejects {}    {}",
                         if self.latest.basic { "Basic" } else { "Full" },
-                        d.rejected,
+                        d.rejected_count(),
                         status
                     ));
                 }

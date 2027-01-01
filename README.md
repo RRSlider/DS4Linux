@@ -1,4 +1,6 @@
-# DS4Linux 2.0
+# DS4Linux 2.1.0-preview.1
+
+**Windows x64** — see [Windows setup and limitations](WINDOWS.md). The rest of this guide covers Linux.
 
 A Rust controller monitor and remapper for Linux. The primary test device is a wired DualShock 4 V2. Start in monitor mode, tune a profile against live readings, then enable output when ready.
 

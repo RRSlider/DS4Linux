@@ -350,7 +350,7 @@ if l.mode == Mode::Off {
                     .suffix(" ms"),
             );
         });
-        ui.label("Zero disables a threshold. Start to apply. Stop restores the original color.");
+        ui.label("Zero disables a threshold. Start to apply. Stop releases the light bar.");
     });
     if l.mode == Mode::Driver {
         return;
@@ -398,9 +398,14 @@ fn usb_light_cycle() -> std::io::Result<()> {
     p.lighting.mode = Mode::Static;
     p.lighting.brightness = 100;
     p.rgb = [40, 80, 110];
+    println!("Light test {:04x} bt {}", d.pid, d.bt);
     let mut w = crate::bridge::Bridge::start(&d, p.clone())?;
     let delay = || std::thread::sleep(Duration::from_millis(350));
     delay();
+    {
+        let m = w.stats.lock().unwrap();
+        println!("light reports {} error {:?}", m.n, m.error);
+    }
     assert_eq!(w.stats.lock().unwrap().color, Some(p.rgb));
     p.lighting.mode = Mode::Off;
     w.changes.send(p).unwrap();

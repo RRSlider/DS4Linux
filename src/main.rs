@@ -1,9 +1,13 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod actions;
+#[cfg_attr(windows, path = "win_aux.rs")]
 mod aux;
 mod bridge;
 mod controls;
 mod dsu;
+#[cfg(not(windows))]
 mod extended;
+#[cfg_attr(windows, path = "win_games.rs")]
 mod games;
 mod hardware;
 mod integration;
@@ -12,6 +16,7 @@ mod migrate;
 mod motion;
 mod pad;
 mod precision;
+#[cfg(not(windows))]
 mod release;
 mod scope;
 mod tuning;
@@ -52,6 +57,7 @@ fn card() -> Frame {
         .inner_margin(12)
 }
 struct Scope {
+    check_ui: bool,
     controls: controls::Controls,
     dev: Option<Device>,
     last: Instant,
@@ -70,6 +76,7 @@ impl Scope {
     fn new() -> Self {
         let t = Instant::now();
         Self {
+            check_ui: std::env::args().nth(1).as_deref() == Some("--check-ui"),
             controls: Default::default(),
             dev: None,
             last: t,
@@ -366,6 +373,18 @@ impl eframe::App for Scope {
             self.test = None;
             self.sample = History::default();
         }
+        if self.check_ui {
+            let n = ctx.cumulative_pass_nr();
+            self.controls.page = ((n / 4) % 7) as usize;
+            if n == 29 {
+                println!(
+                    "GUI smoke test finished • 7 pages • controller present {}",
+                    self.dev.is_some()
+                );
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            ctx.request_repaint();
+        }
         self.controls.paint_theme(ctx);
         self.controls.chrome(ctx, self.dev.as_ref(), &self.status);
         CentralPanel::default()
@@ -400,10 +419,12 @@ fn replay(path: &str) -> std::io::Result<()> {
     Ok(())
 }
 fn main() -> eframe::Result {
-    if let Some(path) = std::env::args().nth(1) {
+    if let Some(path) = std::env::args().nth(1).filter(|s| s != "--check-ui") {
         match path.as_str() {
             "--version" => println!("DS4Linux {}", env!("CARGO_PKG_VERSION")),
-            "--help" => println!("ds4linux [--version | --benchmark | USB_REPORT_FILE]"),
+            "--help" => {
+                println!("ds4linux [--version | --check-ui | --benchmark | USB_REPORT_FILE]")
+            }
             "--benchmark" => {
                 let p = bridge::Profile::default();
                 let mut e = actions::Engine::default();
@@ -447,7 +468,11 @@ fn main() -> eframe::Result {
                 s.spacing.item_spacing = vec2(9., 6.);
                 s.spacing.interact_size.y = 24.;
             });
+            #[cfg(windows)]
+            let app = Scope::new();
+            #[cfg(not(windows))]
             let mut app = Scope::new();
+            #[cfg(not(windows))]
             app.controls.install_tray(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
