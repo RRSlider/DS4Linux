@@ -118,8 +118,16 @@ impl Controls {
         ui.collapsing("Create from preset", |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (i, title) in [
-                    "Standard pad",
-                    "PlayStation",
+                    if cfg!(windows) {
+                        "Xbox 360"
+                    } else {
+                        "Standard pad"
+                    },
+                    if cfg!(windows) {
+                        "Native"
+                    } else {
+                        "PlayStation"
+                    },
                     "Gyro mouse",
                     "Driving",
                     "Desktop",
@@ -134,18 +142,21 @@ impl Controls {
                             ..Default::default()
                         };
                         match i {
-                            1 => p.output_mode = 1,
+                            0 => p.output_mode = 0,
+                            1 => p.output_mode = if cfg!(windows) { 3 } else { 1 },
                             2 => {
                                 p.actions.pointer = 1;
                                 p.actions.gyro = true;
                             }
-                            3 => p.actions.motion.steering = true,
+                            3 => {
+                                p.output_mode = 0;
+                                p.actions.motion.steering = true;
+                            }
                             4 => {
-                                p.output_mode = 2;
-                                p.actions.pointer = 2;
-                                p.map[1] = 18;
-                                p.map[2] = 19;
-                                p.map[14..18].copy_from_slice(&[30, 33, 31, 32]);
+                                p = Profile {
+                                    name: p.name,
+                                    ..Profile::desktop()
+                                }
                             }
                             5 => {
                                 p.actions.motion.flick = true;

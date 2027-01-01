@@ -1,17 +1,22 @@
 [package]
 name="ds4linux"
-version="2.0.1"
+version="2.1.0"
 edition="2021"
 license="GPL-3.0-only"
 [dependencies]
 xml-rs="0.8"
-zbus={version="5",default-features=false,features=["blocking-api","tokio"]}
-ksni={version="0.3",features=["blocking"]}
 crc32fast="1"
-evdev="0.13"
 serde={version="1",features=["derive"]}
 serde_json="1"
 eframe={version="0.31.1",default-features=false,features=["glow","x11","wayland","default_fonts"]}
-libc="0.2"
 [profile.dev]
 debug=0
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus={version="5",default-features=false,features=["blocking-api","tokio"]}
+ksni={version="0.3",features=["blocking"]}
+evdev="0.13"
+libc="0.2"
+[target.'cfg(windows)'.dependencies]
+hidapi={version="2.6.7",default-features=false,features=["windows-native"]}
+vigem-client="0.1.4"
+windows-sys={version="0.61",features=["Win32_Foundation","Win32_UI_Input_KeyboardAndMouse","Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_System_Diagnostics_ToolHelp","Win32_Storage_FileSystem"]}

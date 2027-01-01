@@ -1,9 +1,13 @@
-use crate::pad::{crc, Device, Frame};
+#[cfg(not(windows))]
+use crate::pad::Device;
+use crate::pad::{crc, Frame};
+#[cfg(not(windows))]
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     time::Instant,
 };
+#[cfg(not(windows))]
 pub fn vendor(pid: u16) -> u16 {
     match pid {
         0x2006 | 0x2007 | 0x2009 => 0x57e,
@@ -65,7 +69,9 @@ fn dual(bt: bool, rgb: Option<[u8; 3]>, force: Option<[u8; 2]>, start: [u8; 2]) 
 pub fn dual_light(bt: bool, rgb: [u8; 3]) -> Vec<u8> {
     dual(bt, Some(rgb), None, [0; 2])
 }
+#[cfg(not(windows))]
 pub struct Resistance(File, bool);
+#[cfg(not(windows))]
 impl Resistance {
     pub fn set(d: &Device, v: [u8; 2], start: [u8; 2]) -> io::Result<Option<Self>> {
         if v == [0; 2] || !matches!(d.pid, 0xce6 | 0xdf2) {
@@ -76,11 +82,13 @@ impl Resistance {
         Ok(Some(Self(file, d.bt)))
     }
 }
+#[cfg(not(windows))]
 impl Drop for Resistance {
     fn drop(&mut self) {
         let _ = self.0.write_all(&dual(self.1, None, Some([0; 2]), [0; 2]));
     }
 }
+#[cfg(not(windows))]
 pub fn join(a: Frame, b: Frame) -> Frame {
     Frame {
         buttons: a.buttons | b.buttons,
@@ -89,6 +97,7 @@ pub fn join(a: Frame, b: Frame) -> Frame {
         ..a
     }
 }
+#[cfg(not(windows))]
 pub struct Pair {
     raw: Device,
     _grab: evdev::Device,
@@ -96,6 +105,7 @@ pub struct Pair {
     last: Instant,
     left: bool,
 }
+#[cfg(not(windows))]
 impl Pair {
     pub fn new(d: &Device, grab: bool) -> io::Result<Self> {
         let want = match d.pid {
@@ -150,10 +160,12 @@ impl Pair {
         })
     }
 }
+#[cfg(not(windows))]
 pub fn descriptor(d: &Device) -> io::Result<Vec<u8>> {
     fs::read(d.sys.join("report_descriptor"))
 }
 #[test]
+#[cfg(not(windows))]
 fn packets() {
     let mut b = [0; 49];
     b[0] = 1;

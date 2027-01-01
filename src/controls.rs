@@ -10,12 +10,16 @@ pub struct Controls {
     last_input: std::time::Instant,
     attached: Option<String>,
     scope: crate::scope::Scope,
+    #[cfg(not(windows))]
     updates: crate::release::Updates,
     dsu_all: bool,
     port: u16,
     dsu: Option<crate::dsu::Stream>,
+    #[cfg(not(windows))]
     games: Vec<(String, String)>,
+    #[cfg(not(windows))]
     helper: Option<crate::games::Helper>,
+    #[cfg(not(windows))]
     tray: Option<ksni::blocking::Handle<crate::integration::Tray>>,
     more: crate::integration::Slots,
 
@@ -52,7 +56,10 @@ pub struct Controls {
     blocked: bool,
     notice: String,
     worker: Option<Bridge>,
+    #[cfg(not(windows))]
     fx: Option<evdev::FFEffect>,
+    #[cfg(windows)]
+    fx: Option<WindowsPulse>,
     light: Option<Light>,
 }
 impl Default for Controls {
@@ -69,20 +76,45 @@ impl Default for Controls {
                 }
                 Bank {
                     index: 0,
-                    list: vec![Profile::default()],
+                    list: {
+                        #[cfg(not(windows))]
+                        {
+                            vec![Profile::default()]
+                        }
+                        #[cfg(windows)]
+                        {
+                            vec![
+                                Profile::desktop(),
+                                Profile {
+                                    name: "Xbox 360".into(),
+                                    output_mode: 0,
+                                    ..Default::default()
+                                },
+                                Profile {
+                                    name: "Native".into(),
+                                    output_mode: 3,
+                                    ..Default::default()
+                                },
+                            ]
+                        }
+                    },
                 }
             });
         let prefs = editor::Preferences::load();
         Self {
+            #[cfg(not(windows))]
             tray: None,
             next_profile: None,
             emergency: None,
             last_input: std::time::Instant::now(),
             attached: None,
             scope: Default::default(),
+            #[cfg(not(windows))]
             updates: Default::default(),
             more: Default::default(),
+            #[cfg(not(windows))]
             games: vec![],
+            #[cfg(not(windows))]
             helper: None,
             dsu_all: false,
             port: 26760,
@@ -129,6 +161,7 @@ impl Default for Controls {
     }
 }
 impl Controls {
+    #[cfg(not(windows))]
     pub fn install_tray(&mut self, ctx: &Context) {
         use ksni::blocking::TrayMethods;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -496,9 +529,11 @@ ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes
         if self.tab == 1 {
             card().show(ui,|ui|{
 ui.set_min_width(ui.available_width());
-ui.horizontal(|ui|{ui.strong("Output");ui.add_enabled_ui(unlocked,|ui|{ComboBox::from_id_salt("output").selected_text(MODES[p.output_mode]).show_ui(ui,|ui|{for(i,m)in MODES.iter().enumerate(){ui.selectable_value(&mut p.output_mode,i,*m);}});});});
-if p.output_mode==4 {ui.checkbox(&mut p.native_click,"Also pass through physical touch click (can cause double input)");}
+ui.horizontal(|ui|{ui.strong("Output");ui.add_enabled_ui(unlocked,|ui|{ComboBox::from_id_salt("output").selected_text(MODES[p.output_mode]).show_ui(ui,|ui|{for(i,m)in MODES.iter().enumerate(){if !cfg!(windows)||matches!(i,0|2|3){ui.selectable_value(&mut p.output_mode,i,*m);}}});});});
+if !cfg!(windows) && p.output_mode==4 {ui.checkbox(&mut p.native_click,"Also pass through physical touch click (can cause double input)");}
+#[cfg(not(windows))]
 ui.add_enabled_ui(unlocked,|ui|{
+#[cfg(not(windows))]
 ui.collapsing("Hardware and reconnect",|ui|{
 ui.checkbox(&mut p.persistent,"Keep Xbox / evdev slot for 30 seconds on disconnect");
 if p.persistent {ui.checkbox(&mut p.reserve,"Reserve until Stop instead • wait for this controller");}
@@ -506,7 +541,10 @@ ui.checkbox(&mut p.join,"Join left and right Joy-Con (requires exactly one oppos
 ui.label("DualSense trigger resistance • experimental • zero disables");
 for i in 0..2{ui.add(Slider::new(&mut p.force[i],0..=100).text(["L2","R2"][i]));if p.force[i]>0{ui.add(Slider::new(&mut p.onset[i],0..=255).text("Resistance starts at"));}}
 });});
-if p.output_mode==4 {ui.label("Requires wired DS4 and access to /dev/uhid. Select evdev if unavailable.");}
+#[cfg(windows)]{ui.label("Keyboard / mouse and Native work without a virtual driver. Xbox 360 requires ViGEmBus. The physical pad remains visible to games.");
+if matches!(p.output_mode,1|4){ui.colored_label(Color32::DARK_RED,"Linux output type. Choose Xbox, Keyboard / mouse or Native.");}}
+#[cfg(not(windows))] if p.output_mode==4 {ui.label("Requires wired DS4 and access to /dev/uhid. Select evdev if unavailable.");}
+#[cfg(not(windows))]
 if p.output_mode==1 {ui.label("If SDL games miss the virtual pad, launch the game with SDL_JOYSTICK_HIDAPI_PS4=0");}
 ui.horizontal_wrapped(|ui|{
 if ui.add_enabled(unlocked&&center.is_some(),Button::new("Set resting centers")).on_hover_text("Leave both sticks still near center for one second").clicked(){p.center=center.unwrap()}
@@ -514,7 +552,9 @@ if ui.add_enabled(unlocked,Button::new("Reset centers")).clicked(){p.center=[0;4
 ui.monospace(format!("Offsets {:?}",p.center));
 });
 ui.add_enabled_ui(unlocked,|ui|{
-ui.horizontal(|ui|{ui.checkbox(&mut p.grab,"Exclusive gamepad input");ui.checkbox(&mut p.swap,"Swap sticks");});
+ui.horizontal(|ui|{#[cfg(not(windows))]
+ui.checkbox(&mut p.grab,"Exclusive gamepad input");ui.checkbox(&mut p.swap,"Swap sticks");});
+#[cfg(not(windows))]
 ui.colored_label(muted(),"Exclusive mode blocks duplicate evdev input. Games using raw HID can still see the DS4.");
 ui.separator();
 ui.columns(2,|cols|{for (i,col) in cols.iter_mut().enumerate(){
@@ -538,22 +578,56 @@ ui.end_row();
 });
             ui.label("Start output before launching a game. Save all keeps your settings across restarts.");
         } else {
-            card().show(ui,|ui|{
-ui.set_min_width(ui.available_width());ui.strong("Light bar");crate::lighting::editor(ui,p,&mut self.scope.sim,unlocked);
-if let Some(w)=&self.worker{let m=w.stats.lock().unwrap();if let Some(c)=m.color{ui.label(format!("Last RGB command   {:?}",c));}
-if let Some(err)=&m.error{ui.label(err);}}
-ui.horizontal(|ui|{
-ui.add_enabled_ui(unlocked,|ui|{ui.color_edit_button_srgb(&mut p.rgb);});
-ui.monospace(format!("#{:02X}{:02X}{:02X}",p.rgb[0],p.rgb[1],p.rgb[2]));
-if ui.add_enabled(unlocked&&dev.is_some(),Button::new("Apply color")).clicked(){
-let result=(||{if self.light.is_none(){self.light=Some(Light::open(dev.unwrap())?);}
-self.light.as_mut().unwrap().set(p.rgb)})();
-self.notice=match result{Ok(())=>"Light command sent".into(),Err(e)=>e.to_string()};
-}
-if ui.button("Restore").clicked(){self.light=None;self.notice.clear()}
-});
-ui.colored_label(muted(),"Color applies for this session. Restore returns to the driver’s original RGB values.");
-});
+            card().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.strong("Light bar");
+                crate::lighting::editor(ui, p, &mut self.scope.sim, unlocked);
+                if let Some(w) = &self.worker {
+                    let m = w.stats.lock().unwrap();
+                    if let Some(c) = m.color {
+                        ui.label(format!("Last RGB command   {:?}", c));
+                    }
+                    if let Some(err) = &m.error {
+                        ui.label(err);
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(unlocked, |ui| {
+                        ui.color_edit_button_srgb(&mut p.rgb);
+                    });
+                    ui.monospace(format!("#{:02X}{:02X}{:02X}", p.rgb[0], p.rgb[1], p.rgb[2]));
+                    if ui
+                        .add_enabled(unlocked && dev.is_some(), Button::new("Apply color"))
+                        .clicked()
+                    {
+                        let result = (|| {
+                            if self.light.is_none() {
+                                self.light = Some(Light::open(dev.unwrap())?);
+                            }
+                            self.light.as_mut().unwrap().set(p.rgb)
+                        })();
+                        self.notice = match result {
+                            Ok(()) => "Light command sent".into(),
+                            Err(e) => e.to_string(),
+                        };
+                    }
+                    if ui
+                        .button(if cfg!(windows) {
+                            "Lights off"
+                        } else {
+                            "Restore"
+                        })
+                        .clicked()
+                    {
+                        self.light = None;
+                        self.notice.clear()
+                    }
+                });
+                ui.colored_label(
+                    muted(),
+                    "Color applies for this session. Restore resets the light bar.",
+                );
+            });
             ui.add_space(10.);
             card().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -592,7 +666,7 @@ ui.colored_label(muted(),"Color applies for this session. Restore returns to the
                 }
                 ui.colored_label(
                     muted(),
-                    "Intensity also scales game rumble through the virtual Xbox controller.",
+                    if cfg!(windows){"Motor tests and macro steps only. Game vibration forwarding is unavailable."}else{"Intensity also scales game rumble through the virtual Xbox controller."},
                 );
             });
         }

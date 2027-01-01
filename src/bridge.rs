@@ -1,10 +1,12 @@
 use crate::pad::{self, Frame};
+#[cfg(not(windows))]
 use evdev::{uinput::VirtualDevice, *};
 use serde::{Deserialize, Serialize};
+#[cfg(not(windows))]
+use std::os::fd::AsRawFd;
 use std::{
     fs,
     io::{self, Write},
-    os::fd::AsRawFd,
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
@@ -115,7 +117,9 @@ pub const DEST: [&str; 82] = [
     "Key F11",
     "Key F12",
 ];
+#[cfg(not(windows))]
 const BTN: [u16; 11] = [304, 305, 307, 308, 310, 311, 314, 315, 316, 317, 318];
+#[cfg(not(windows))]
 const AXES: [u16; 8] = [0, 1, 3, 4, 2, 5, 16, 17];
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Profile {
@@ -173,7 +177,7 @@ impl Default for Profile {
             persistent: false,
             reserve: false,
             name: "Standard".into(),
-            output_mode: 0,
+            output_mode: if cfg!(windows) { 2 } else { 0 },
             native_click: false,
             tuning: crate::tuning::Tuning::current(),
             actions: Default::default(),
@@ -186,7 +190,7 @@ impl Default for Profile {
             gain: [70; 2],
             swap_motors: false,
             cutoff: 0,
-            grab: true,
+            grab: !cfg!(windows),
             curves: [0; 2],
             flip_x: [false; 2],
             center: [0; 4],
@@ -241,11 +245,19 @@ impl Bank {
     }
 
     pub fn path() -> io::Result<PathBuf> {
+        #[cfg(windows)]
+        {
+            std::env::var_os("APPDATA")
+                .map(|d| PathBuf::from(d).join("DS4Linux/profiles.json"))
+                .ok_or(io::Error::other("Missing APPDATA"))
+        }
+        #[cfg(not(windows))]
         let p = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .ok_or(io::Error::other("No config directory"))?;
+        #[cfg(not(windows))]
         Ok(p.join("padscope/profiles.json"))
     }
     pub fn load(path: &Path) -> io::Result<Self> {
@@ -289,6 +301,18 @@ impl Bank {
     }
 }
 impl Profile {
+    pub fn desktop() -> Self {
+        let mut p = Self {
+            name: "Desktop".to_owned(),
+            output_mode: 2,
+            ..Self::default()
+        };
+        p.actions.pointer = 2;
+        p.map[1] = 18;
+        p.map[2] = 19;
+        p.map[14..18].copy_from_slice(&[30, 33, 31, 32]);
+        p
+    }
     pub fn link_key(&self) -> String {
         if self.uid.is_empty() {
             self.name.clone()
@@ -298,10 +322,24 @@ impl Profile {
     }
     pub fn ensure_id(&mut self) {
         if self.uid.is_empty() {
-            self.uid = std::fs::read_to_string("/proc/sys/kernel/random/uuid")
-                .unwrap_or_default()
-                .trim()
-                .to_owned();
+            #[cfg(windows)]
+            {
+                self.uid = format!(
+                    "{:x}-{:x}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos()
+                );
+            }
+            #[cfg(not(windows))]
+            {
+                self.uid = std::fs::read_to_string("/proc/sys/kernel/random/uuid")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+            }
         }
     }
 
@@ -399,6 +437,7 @@ impl Profile {
         (out, keys)
     }
 }
+#[cfg(not(windows))]
 pub const MODES: [&str; 5] = [
     "Xbox 360",
     "DualShock 4 (evdev)",
@@ -407,9 +446,11 @@ pub const MODES: [&str; 5] = [
     "Extended USB HID (experimental)",
 ];
 #[cfg(test)]
+#[cfg(not(windows))]
 fn xbox() -> io::Result<VirtualDevice> {
     gamepad(false)
 }
+#[cfg(not(windows))]
 fn virtual_pad(mode: usize) -> io::Result<Option<VirtualDevice>> {
     if mode > 1 {
         Ok(None)
@@ -417,6 +458,7 @@ fn virtual_pad(mode: usize) -> io::Result<Option<VirtualDevice>> {
         gamepad(mode == 1).map(Some)
     }
 }
+#[cfg(not(windows))]
 fn gamepad(ds4: bool) -> io::Result<VirtualDevice> {
     let keys = AttributeSet::from_iter(BTN.map(KeyCode));
     let mut v = VirtualDevice::builder()?
@@ -458,6 +500,7 @@ fn gamepad(ds4: bool) -> io::Result<VirtualDevice> {
     }
     v.build()
 }
+#[cfg(not(windows))]
 fn readback(v: &mut VirtualDevice, reader: &mut Option<Device>) -> io::Result<[i32; 19]> {
     if reader.is_none() {
         let path = v
@@ -481,6 +524,7 @@ fn readback(v: &mut VirtualDevice, reader: &mut Option<Device>) -> io::Result<[i
         }
     }))
 }
+#[cfg(not(windows))]
 fn send_virtual(
     v: &mut Option<VirtualDevice>,
     mode: usize,
@@ -497,6 +541,7 @@ fn send_virtual(
     }
     Ok(())
 }
+#[cfg(not(windows))]
 fn emit(v: &mut VirtualDevice, state: [i32; 19], prev: &mut [i32; 19]) -> io::Result<()> {
     let mut events = Vec::new();
     for (i, &value) in state.iter().enumerate() {
@@ -514,6 +559,7 @@ fn emit(v: &mut VirtualDevice, state: [i32; 19], prev: &mut [i32; 19]) -> io::Re
     }
     Ok(())
 }
+#[cfg(not(windows))]
 pub(crate) fn physical(d: &pad::Device) -> io::Result<Device> {
     for dir in fs::read_dir(d.sys.join("input"))?.flatten() {
         for node in fs::read_dir(dir.path())?.flatten() {
@@ -533,6 +579,7 @@ pub(crate) fn physical(d: &pad::Device) -> io::Result<Device> {
     }
     Err(io::Error::other("No matching gamepad event node"))
 }
+#[cfg(not(windows))]
 fn feedback(
     v: &mut VirtualDevice,
     d: &mut Device,
@@ -609,6 +656,11 @@ fn feedback(
     }
     Ok(())
 }
+#[cfg(windows)]
+#[path = "win_bridge.rs"]
+mod win;
+#[cfg(windows)]
+pub use win::{pulse, Light, WindowsPulse, MODES};
 pub struct Bridge {
     pub events: mpsc::Receiver<usize>,
     pub stats: std::sync::Arc<std::sync::Mutex<crate::scope::Live>>,
@@ -647,6 +699,7 @@ impl Bridge {
                         .iter()
                         .any(|p| p.actions.game.to_lowercase().contains("steam:"))
                     {
+                        #[cfg(not(windows))]
                         let _ = crate::games::steam();
                     }
                     let mut current = bank.index;
@@ -675,6 +728,7 @@ impl Bridge {
     pub fn start(src: &pad::Device, p: Profile) -> io::Result<Self> {
         Self::slot(src, p, 0)
     }
+    #[cfg(not(windows))]
     pub fn slot(src: &pad::Device, p: Profile, slot: usize) -> io::Result<Self> {
         let stats = std::sync::Arc::new(std::sync::Mutex::new(crate::scope::Live::default()));
         let meter = stats.clone();
@@ -932,9 +986,11 @@ impl Drop for Bridge {
         let _ = self.end();
     }
 }
+#[cfg(not(windows))]
 pub fn pulse(src: &pad::Device, gain: [u8; 2]) -> io::Result<FFEffect> {
     pulse_for(src, gain, 300)
 }
+#[cfg(not(windows))]
 fn pulse_for(src: &pad::Device, gain: [u8; 2], length: u16) -> io::Result<FFEffect> {
     let mut dev = physical(src)?;
     let mut fx = dev.upload_ff_effect(FFEffectData {
@@ -949,6 +1005,7 @@ fn pulse_for(src: &pad::Device, gain: [u8; 2], length: u16) -> io::Result<FFEffe
     fx.play(1)?;
     Ok(fx)
 }
+#[cfg(not(windows))]
 pub struct Light {
     dual: bool,
     bt: bool,
@@ -973,6 +1030,7 @@ fn light_packet(bt: bool, rgb: [u8; 3]) -> Vec<u8> {
         data
     }
 }
+#[cfg(not(windows))]
 impl Light {
     pub fn open(d: &pad::Device) -> io::Result<Self> {
         if !matches!(d.pid, 0x5c4 | 0x9cc | 0xce6 | 0xdf2) {
@@ -1010,6 +1068,7 @@ impl Light {
         Ok(())
     }
 }
+#[cfg(not(windows))]
 impl Drop for Light {
     fn drop(&mut self) {
         let _ = self.set(self.original);
@@ -1061,11 +1120,13 @@ mod tests {
         fs::remove_file(file).unwrap();
         fs::remove_dir(tmp).unwrap();
     }
+    #[cfg(not(windows))]
     fn wait() {
         thread::sleep(Duration::from_millis(350))
     }
     #[test]
     #[ignore]
+    #[cfg(not(windows))]
     fn live_bridge() -> io::Result<()> {
         let src = pad::Device::open()?;
         let mut physical_pad = physical(&src)?;
@@ -1132,6 +1193,7 @@ mod tests {
     }
     #[test]
     #[ignore]
+    #[cfg(not(windows))]
     fn virtual_axis() -> io::Result<()> {
         let mut v = xbox()?;
         wait();
@@ -1161,6 +1223,7 @@ fn bt_light() {
 }
 #[test]
 #[ignore]
+#[cfg(not(windows))]
 fn simultaneous_outputs() -> io::Result<()> {
     let mut devices = (0..4).map(|_| xbox()).collect::<io::Result<Vec<_>>>()?;
     thread::sleep(Duration::from_millis(350));
@@ -1184,6 +1247,7 @@ fn simultaneous_outputs() -> io::Result<()> {
 }
 #[test]
 #[ignore]
+#[cfg(not(windows))]
 fn game_watcher_switches_and_restores() {
     let d = pad::Device::open().unwrap();
     let name = format!("ds4-{}", std::process::id());
@@ -1212,6 +1276,7 @@ fn game_watcher_switches_and_restores() {
 }
 #[test]
 #[ignore]
+#[cfg(not(windows))]
 fn playstation_slot() -> io::Result<()> {
     assert!(virtual_pad(2)?.is_none() && virtual_pad(3)?.is_none());
     let mut v = virtual_pad(1)?;
@@ -1254,6 +1319,7 @@ fn backup_restore() -> io::Result<()> {
 }
 #[test]
 #[ignore]
+#[cfg(not(windows))]
 fn sdl_client() -> io::Result<()> {
     use std::process::Command;
     let dir = std::env::temp_dir().join(format!("ds4linux-sdl-{}", std::process::id()));
@@ -1318,6 +1384,7 @@ fn outer_key() {
 
 #[test]
 #[ignore]
+#[cfg(not(windows))]
 fn independent_evdev() -> io::Result<()> {
     for mode in [0, 1] {
         let mut v = virtual_pad(mode)?;

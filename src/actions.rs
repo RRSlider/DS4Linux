@@ -1,11 +1,16 @@
+#[cfg(windows)]
+pub use crate::games::match_running;
+#[cfg(all(windows, test))]
+use crate::games::running;
 use crate::{
     bridge::{Profile, DEST, SRC},
     pad::Frame,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(not(windows))]
+use std::fs;
 use std::{
     collections::HashSet,
-    fs,
     time::{Duration, Instant},
 };
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
@@ -114,6 +119,7 @@ impl Actions {
             })
     }
 }
+#[cfg(not(windows))]
 pub fn running() -> HashSet<String> {
     let mut names = HashSet::new();
     if let Ok(dirs) = fs::read_dir("/proc") {
@@ -622,7 +628,7 @@ pub fn editor(
                 }
             }
         });
-        ui.label("Touch gestures send a 90 ms button press. Linux mouse handling is separate.");
+        ui.label("Touch gestures send a 90 ms button press. Native mouse handling is separate.");
     } else {
         ui.strong("Button sequences");
         ui.horizontal_wrapped(|ui| {
@@ -1029,6 +1035,7 @@ fn audit_p0() {
     assert!(b.conflict().is_some());
 }
 
+#[cfg(not(windows))]
 pub fn match_running(list: &[Profile], fallback: usize) -> usize {
     if let Some(f) = crate::games::focus() {
         return choose(list, &f, fallback);
@@ -1064,6 +1071,7 @@ pub fn match_running(list: &[Profile], fallback: usize) -> usize {
         .find(|i| !list[*i].actions.foreground)
         .unwrap_or(fallback)
 }
+#[cfg(not(windows))]
 fn focused_x11() -> Option<HashSet<String>> {
     let read = |args: &[&str]| {
         String::from_utf8(
