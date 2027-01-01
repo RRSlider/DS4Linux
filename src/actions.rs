@@ -161,6 +161,7 @@ pub struct Engine {
     scroll: Option<i32>,
     travel: i32,
     drift: [f32; 2],
+    consumed: [bool; 16],
     pressed: [Option<Instant>; 16],
     tapped: [Option<Instant>; 16],
     pub events: Vec<usize>,
@@ -217,7 +218,9 @@ impl Engine {
             let on = active(f.buttons);
             let was = active(old);
             held[i] = on;
-            if s.trigger.modifier.is_none_or(|j| down(f.buttons, j)) {
+            // Never re-emit the base binding when the modifier is released first.
+            self.consumed[i] = on || (self.consumed[i] && down(f.buttons, s.source));
+            if self.consumed[i] || s.trigger.modifier.is_none_or(|j| down(f.buttons, j)) {
                 if s.source < 14 {
                     input.buttons &= !(1 << s.source);
                 } else if on {
@@ -497,10 +500,12 @@ impl Engine {
             }
         }
         if a.pointer == 3 && f.touch[1].is_none() {
+            let mut advance = true;
             if let (Some((x, y)), Some((u, v))) = (f.touch[0], self.touch_prev) {
                 let (dx, dy) = (x as f32 - u as f32, y as f32 - v as f32);
                 let (s, c) = (a.motion.rotation as f32).to_radians().sin_cos();
                 self.drift = if dx.hypot(dy) <= a.motion.jitter as f32 {
+                    advance = false;
                     [0.; 2]
                 } else {
                     [dx * c - dy * s, dx * s + dy * c]
@@ -523,7 +528,9 @@ impl Engine {
             for i in 0..2 {
                 self.fraction[i] += self.drift[i];
             }
-            self.touch_prev = f.touch[0];
+            if advance {
+                self.touch_prev = f.touch[0];
+            }
         } else {
             self.touch_prev = None
         }
@@ -1527,4 +1534,56 @@ fn legacy_bank_and_macro_restart() {
     }
     assert!(!e.vibrating);
     assert_eq!(e.led, None);
+}
+
+#[test]
+fn transition_edges() {
+    let mut p = Profile::default();
+    let t = Instant::now();
+    let f = |buttons| Frame {
+        buttons,
+        axis: [128; 4],
+        ..Default::default()
+    };
+    p.tuning.full[0] = 3;
+    p.tuning.trigger_curve[0] = -75;
+    p.tuning.precise[0].stage = crate::precision::Stage::Exclusive;
+    for x in 0..=255 {
+        let v = p
+            .mapped(Frame {
+                trigger: [x, 0],
+                ..f(64)
+            })
+            .0;
+        assert_eq!(v[3], i32::from(x == 255));
+    }
+    p.actions.sequences.push(Sequence {
+        source: 1,
+        mode: 0,
+        steps: vec![],
+        trigger: Trigger {
+            modifier: Some(4),
+            special: 1,
+            ..Default::default()
+        },
+    });
+    let mut e = Engine::default();
+    for (b, out) in [(0, 0), (18, 0), (2, 0), (0, 0), (2, 1)] {
+        assert_eq!(e.process(&p, f(b), t)[0], out);
+    }
+    p.actions.pointer = 3;
+    p.actions.motion.jitter = 2;
+    let mut total = 0;
+    for i in 0..101 {
+        e.process(
+            &p,
+            Frame {
+                touch: [Some((100 + i, 200)), None],
+                ..f(0)
+            },
+            t + Duration::from_millis(i as u64 * 4),
+        );
+        total += e.delta[0];
+    }
+    assert!((58..=60).contains(&total));
 }

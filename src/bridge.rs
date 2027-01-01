@@ -134,6 +134,8 @@ pub struct Profile {
     #[serde(default)]
     pub output_mode: usize,
     #[serde(default)]
+    pub native_click: bool,
+    #[serde(default)]
     pub tuning: crate::tuning::Tuning,
     #[serde(default)]
     pub actions: crate::actions::Actions,
@@ -172,6 +174,7 @@ impl Default for Profile {
             reserve: false,
             name: "Standard".into(),
             output_mode: 0,
+            native_click: false,
             tuning: crate::tuning::Tuning::current(),
             actions: Default::default(),
             map: [2, 0, 1, 3, 4, 5, 15, 16, 6, 7, 9, 10, 8, 17, 11, 12, 13, 14],

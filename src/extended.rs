@@ -13,7 +13,7 @@ pub struct Extended {
     pub game: Option<[u8; 3]>,
     rumbling: bool,
 }
-fn mapped(mut b: [u8; 64], v: [i32; 19]) -> [u8; 64] {
+fn mapped(mut b: [u8; 64], v: [i32; 19], native_click: bool) -> [u8; 64] {
     for i in 0..4 {
         b[i + 1] = (((v[11 + i] + 32767) * 255 + 32767) / 65534) as u8;
     }
@@ -35,7 +35,7 @@ fn mapped(mut b: [u8; 64], v: [i32; 19]) -> [u8; 64] {
     for (i, k) in [4, 5, 15, 16, 6, 7, 9, 10].iter().enumerate() {
         b[6] |= u8::from(v[*k] != 0) << i
     }
-    b[7] = (b[7] & !1) | v[8] as u8;
+    b[7] = (b[7] & if native_click { !1 } else { !3 }) | v[8] as u8;
     b[8] = v[15] as u8;
     b[9] = v[16] as u8;
     b
@@ -155,7 +155,7 @@ impl Extended {
         let mut r = [0; 70];
         r[0] = 12;
         r[4] = 64;
-        r[6..].copy_from_slice(&mapped(input, out));
+        r[6..].copy_from_slice(&mapped(input, out, p.native_click));
         self.file.write_all(&r)
     }
 }
@@ -183,7 +183,11 @@ fn usb_mapping() {
     v[16] = 90;
     v[17] = -1;
     v[18] = -1;
-    let r = mapped(b, v);
+    let r = mapped(b, v, true);
+    assert_eq!(mapped(b, v, false)[7], 252);
+    v[3] = 1;
+    assert_eq!(mapped(b, v, false)[5] & 128, 128);
+    assert_eq!(mapped(b, v, false)[7] & 2, 0);
     assert_eq!(&r[1..10], &[0, 128, 128, 255, 39, 8, 254, 0, 90]);
     assert_eq!(&b[10..], &r[10..]);
 }

@@ -497,6 +497,7 @@ ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes
             card().show(ui,|ui|{
 ui.set_min_width(ui.available_width());
 ui.horizontal(|ui|{ui.strong("Output");ui.add_enabled_ui(unlocked,|ui|{ComboBox::from_id_salt("output").selected_text(MODES[p.output_mode]).show_ui(ui,|ui|{for(i,m)in MODES.iter().enumerate(){ui.selectable_value(&mut p.output_mode,i,*m);}});});});
+if p.output_mode==4 {ui.checkbox(&mut p.native_click,"Also pass through physical touch click (can cause double input)");}
 ui.add_enabled_ui(unlocked,|ui|{
 ui.collapsing("Hardware and reconnect",|ui|{
 ui.checkbox(&mut p.persistent,"Keep Xbox / evdev slot for 30 seconds on disconnect");
