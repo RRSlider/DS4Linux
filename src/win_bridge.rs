@@ -2,7 +2,7 @@ use super::*;
 use vigem_client::{Client, TargetId, XButtons, XGamepad, XTarget};
 pub const MODES: [&str; 5] = [
     "Xbox 360 (ViGEmBus)",
-    "PS4 • Linux only",
+    "PS4 basic (ViGEmBus)",
     "Keyboard / mouse only",
     "Native passthrough",
     "Extended HID • Linux only",
@@ -38,14 +38,64 @@ fn xbox(v: [i32; 19]) -> XGamepad {
         thumb_ry: -v[14] as i16,
     }
 }
-fn target(mode: usize) -> io::Result<Option<XTarget>> {
+
+use vigem_client::{DS4Report, DualShock4Wired, XRequestNotification};
+enum Target {
+    Xbox(std::pin::Pin<Box<XRequestNotification>>, XTarget),
+    Sony(DualShock4Wired<Client>),
+}
+fn report(v: [i32; 19]) -> DS4Report {
+    let r = crate::sony::mapped([0; 64], v, false);
+    DS4Report {
+        thumb_lx: r[1],
+        thumb_ly: r[2],
+        thumb_rx: r[3],
+        thumb_ry: r[4],
+        buttons: u16::from_le_bytes([r[5], r[6]]),
+        special: r[7],
+        trigger_l: r[8],
+        trigger_r: r[9],
+    }
+}
+impl Target {
+    fn send(&mut self, v: [i32; 19]) -> io::Result<()> {
+        match self {
+            Self::Xbox(_, x) => x.update(&xbox(v)),
+            Self::Sony(x) => x.update(&report(v)),
+        }
+        .map_err(io::Error::other)
+    }
+    fn feedback(&mut self) -> io::Result<Option<[u8; 2]>> {
+        if let Self::Xbox(q, _) = self {
+            if let Some(n) = q.as_mut().poll(false).map_err(io::Error::other)? {
+                q.as_mut().request();
+                return Ok(Some(
+                    [n.large_motor, n.small_motor].map(|v| ((v as u16 * 100 + 127) / 255) as u8),
+                ));
+            }
+        }
+        Ok(None)
+    }
+}
+fn target(mode: usize) -> io::Result<Option<Target>> {
     match mode {
         0 => {
             let c=Client::connect().map_err(|e|io::Error::other(format!("Xbox needs an existing ViGEmBus installation ({e}). Choose keyboard / mouse or native output.")))?;
             let mut x = XTarget::new(c, TargetId::XBOX360_WIRED);
             x.plugin().map_err(io::Error::other)?;
             x.wait_ready().map_err(io::Error::other)?;
-            Ok(Some(x))
+            let mut q = Box::pin(x.request_notification().map_err(io::Error::other)?);
+            q.as_mut().request();
+            Ok(Some(Target::Xbox(q, x)))
+        }
+        1 => {
+            let mut x = DualShock4Wired::new(
+                Client::connect().map_err(io::Error::other)?,
+                TargetId::DUALSHOCK4_WIRED,
+            );
+            x.plugin().map_err(io::Error::other)?;
+            x.wait_ready().map_err(io::Error::other)?;
+            Ok(Some(Target::Sony(x)))
         }
         2 | 3 => Ok(None),
         _ => Err(io::Error::other(
@@ -175,12 +225,14 @@ impl Bridge {
                 let mut lights = crate::lighting::Driver::default();
                 let mut last = Instant::now();
                 let mut until = None;
+                let mut game = crate::sony::Feedback::default();
+                let mut sent = [0; 2];
                 let mut guard = MotorGuard(&d, false);
                 while let Err(mpsc::TryRecvError::Empty) = rx.try_recv() {
                     while let Ok(next) = updates.try_recv() {
                         aux.apply(0, [0; 2], 0)?;
                         if let Some(x) = gamepad.as_mut() {
-                            x.update(&XGamepad::default()).map_err(io::Error::other)?;
+                            x.send([0; 19])?;
                         }
                         if next.output_mode != p.output_mode {
                             gamepad = target(next.output_mode)?;
@@ -190,12 +242,15 @@ impl Bridge {
                             guard.1 = false;
                         }
                         until = None;
+                        game = Default::default();
+                        sent = [0; 2];
                         engine = Default::default();
                         lights = Default::default();
                         p = next;
                     }
                     if until.is_some_and(|t| Instant::now() >= t) {
                         motors(&d, [0; 2])?;
+                        sent = [0; 2];
                         guard.1 = false;
                         until = None;
                     }
@@ -213,7 +268,10 @@ impl Bridge {
                     if p.output_mode != 3 {
                         out = engine.process(&p, f, now);
                         if let Some(x) = gamepad.as_mut() {
-                            x.update(&xbox(out)).map_err(io::Error::other)?;
+                            x.send(out)?;
+                            if let Some(raw) = x.feedback()? {
+                                game.sample(raw, &p, now);
+                            }
                         }
                         aux.apply(engine.keys, engine.delta, engine.wheel)?;
                         for &event in &engine.events {
@@ -222,6 +280,7 @@ impl Bridge {
                             }
                             let _ = send.try_send(event);
                         }
+                        game.expire(&p, now);
                         if let Some((mut levels, ms)) = engine.rumble {
                             if p.swap_motors {
                                 levels.swap(0, 1)
@@ -230,6 +289,7 @@ impl Bridge {
                                 *v = (*v as u16 * p.gain[i] as u16 / 100) as u8;
                             }
                             motors(&d, levels)?;
+                            sent = levels;
                             guard.1 = true;
                             until = Some(
                                 now + Duration::from_millis(if p.cutoff > 0 {
@@ -239,9 +299,10 @@ impl Bridge {
                                 }
                                     as u64),
                             );
-                        } else if !engine.vibrating && guard.1 {
-                            motors(&d, [0; 2])?;
-                            guard.1 = false;
+                        } else if !engine.vibrating && sent != game.levels {
+                            motors(&d, game.levels)?;
+                            sent = game.levels;
+                            guard.1 = sent != [0; 2];
                             until = None;
                         }
                     }
@@ -278,4 +339,16 @@ fn axes() {
     assert_eq!(v.buttons, XButtons(0x1009));
     assert_eq!(v.thumb_ly, 32767);
     assert_eq!(v.left_trigger, 237);
+}
+#[test]
+fn sony_virtual_report() {
+    assert_eq!(report([0; 19]), DS4Report::default());
+    let mut v = [0; 19];
+    v[0] = 1;
+    v[8] = 1;
+    v[16] = 200;
+    v[17] = 1;
+    v[18] = -1;
+    let r = report(v);
+    assert_eq!((r.buttons, r.special, r.trigger_r), (0x821, 1, 200));
 }

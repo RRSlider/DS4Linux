@@ -19,6 +19,7 @@ mod precision;
 #[cfg(not(windows))]
 mod release;
 mod scope;
+mod sony;
 mod tuning;
 use eframe::egui::*;
 use pad::{Device, History, KEYS};

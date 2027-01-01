@@ -11,35 +11,9 @@ pub struct Extended {
     source: File,
     mac: [u8; 6],
     pub game: Option<[u8; 3]>,
-    rumbling: bool,
+    feedback: Feedback,
 }
-fn mapped(mut b: [u8; 64], v: [i32; 19], native_click: bool) -> [u8; 64] {
-    for i in 0..4 {
-        b[i + 1] = (((v[11 + i] + 32767) * 255 + 32767) / 65534) as u8;
-    }
-    b[5] = match (v[17], v[18]) {
-        (0, -1) => 0,
-        (1, -1) => 1,
-        (1, 0) => 2,
-        (1, 1) => 3,
-        (0, 1) => 4,
-        (-1, 1) => 5,
-        (-1, 0) => 6,
-        (-1, -1) => 7,
-        _ => 8,
-    };
-    for (i, k) in [2, 0, 1, 3].iter().enumerate() {
-        b[5] |= (v[*k] as u8) << (i + 4)
-    }
-    b[6] = 0;
-    for (i, k) in [4, 5, 15, 16, 6, 7, 9, 10].iter().enumerate() {
-        b[6] |= u8::from(v[*k] != 0) << i
-    }
-    b[7] = (b[7] & if native_click { !1 } else { !3 }) | v[8] as u8;
-    b[8] = v[15] as u8;
-    b[9] = v[16] as u8;
-    b
-}
+use crate::sony::{mapped, Feedback};
 impl Extended {
     pub fn open(d: &Device, slot: usize, mode: usize) -> io::Result<Option<Self>> {
         if mode != 4 {
@@ -80,7 +54,7 @@ impl Extended {
             source,
             mac: [slot as u8 + 1, 0, 0, 0, 0, 2],
             game: None,
-            rumbling: false,
+            feedback: Feedback::default(),
         }))
     }
     fn feature(&self, id: u8) -> Option<Vec<u8>> {
@@ -141,16 +115,23 @@ impl Extended {
                     if request[5] & 1 != 0 {
                         let mut rumble = [0u8; 32];
                         rumble[..2].copy_from_slice(&[5, 1]);
-                        for i in 0..2 {
-                            rumble[4 + i] =
-                                (request[8 + i] as u16 * p.gain[1 - i] as u16 / 100) as u8;
-                        }
+                        self.feedback.sample(
+                            [request[9], request[8]],
+                            p,
+                            std::time::Instant::now(),
+                        );
+                        rumble[4] = self.feedback.levels[1];
+                        rumble[5] = self.feedback.levels[0];
                         self.source.write_all(&rumble)?;
-                        self.rumbling = rumble[4] != 0 || rumble[5] != 0;
                     }
                 }
                 _ => {}
             }
+        }
+        if self.feedback.expire(p, std::time::Instant::now()) {
+            let mut off = [0; 32];
+            off[..2].copy_from_slice(&[5, 1]);
+            self.source.write_all(&off)?;
         }
         let mut r = [0; 70];
         r[0] = 12;
@@ -161,33 +142,11 @@ impl Extended {
 }
 impl Drop for Extended {
     fn drop(&mut self) {
-        if self.rumbling {
+        if self.feedback.levels != [0; 2] {
             let mut b = [0; 32];
             b[..2].copy_from_slice(&[5, 1]);
             let _ = self.source.write(&b);
         }
         let _ = self.file.write(&1u32.to_le_bytes());
     }
-}
-#[test]
-fn usb_mapping() {
-    let mut b = [0; 64];
-    b[0] = 1;
-    b[7] = 0xfe;
-    b[13] = 42;
-    b[35] = 77;
-    let mut v = [0; 19];
-    v[0] = 1;
-    v[11] = -32767;
-    v[14] = 32767;
-    v[16] = 90;
-    v[17] = -1;
-    v[18] = -1;
-    let r = mapped(b, v, true);
-    assert_eq!(mapped(b, v, false)[7], 252);
-    v[3] = 1;
-    assert_eq!(mapped(b, v, false)[5] & 128, 128);
-    assert_eq!(mapped(b, v, false)[7] & 2, 0);
-    assert_eq!(&r[1..10], &[0, 128, 128, 255, 39, 8, 254, 0, 90]);
-    assert_eq!(&b[10..], &r[10..]);
 }

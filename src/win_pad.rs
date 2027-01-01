@@ -33,7 +33,7 @@ impl Device {
                 continue;
             }
             let path = info.path().to_string_lossy();
-            if !accept(&path) {
+            if !accept(&path) || virtual_bus(&path) {
                 continue;
             }
             let bt = matches!(info.bus_type(), BusType::Bluetooth)
@@ -118,4 +118,41 @@ impl Device {
         }
         Ok(Some(f))
     }
+}
+
+// Reject children of the virtual bus even when they share Sony USB identifiers.
+fn virtual_bus(path: &str) -> bool {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
+    let Some((id, _)) = path.rsplit_once("#{") else {
+        return false;
+    };
+    let id: Vec<u16> = id
+        .trim_start_matches(r"\\?\")
+        .replace('#', r"\")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut node = 0;
+    // Configuration Manager copies into the caller's bounded buffers.
+    unsafe {
+        if CM_Locate_DevNodeW(&mut node, id.as_ptr(), 0) != 0 {
+            return false;
+        }
+        for _ in 0..10 {
+            let mut parent = 0;
+            if CM_Get_Parent(&mut parent, node, 0) != 0 {
+                break;
+            }
+            let mut name = [0; 256];
+            if CM_Get_Device_IDW(parent, name.as_mut_ptr(), 256, 0) == 0
+                && String::from_utf16_lossy(&name)
+                    .to_ascii_uppercase()
+                    .contains("VIGEM")
+            {
+                return true;
+            }
+            node = parent;
+        }
+    }
+    false
 }
