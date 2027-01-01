@@ -1,6 +1,6 @@
 use super::*;
 impl Controls {
-    fn stop_outputs(&mut self) {
+    pub(super) fn stop_outputs(&mut self) {
         self.resume = None;
         self.worker = None;
         self.active = None;

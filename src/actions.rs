@@ -107,14 +107,14 @@ impl Actions {
                 s.mode <= 3
                     && s.source < 18
                     && s.trigger.modifier.is_none_or(|i| i < 18 && i != s.source)
-                    && s.trigger.special <= 4
-                    && s.steps.len() <= 32
+                    && s.trigger.special <= 7
+                    && s.steps.len() <= 128
                     && s.steps.iter().all(|k| {
                         k.rumble.iter().all(|&v| v <= 100)
                             && k.chord.len() < 18
                             && k.chord.iter().all(|v| *v < DEST.len())
                             && k.key < DEST.len()
-                            && (20..=3000).contains(&k.ms)
+                            && (20..=60000).contains(&k.ms)
                     })
             })
     }
@@ -696,6 +696,9 @@ pub fn editor(
                         "Toggle gyro",
                         "Next profile",
                         "Rumble pulse",
+                        "Stop all outputs",
+                        "Previous profile",
+                        "Return to fallback",
                     ];
                     ComboBox::from_id_salt("special")
                         .selected_text(special[seq.trigger.special])
@@ -749,7 +752,7 @@ pub fn editor(
                         if k.chord.len() < 17 && ui.button("+ key").clicked() {
                             k.chord.push(17)
                         }
-                        ui.add(DragValue::new(&mut k.ms).range(20..=3000).suffix(" ms"));
+                        ui.add(DragValue::new(&mut k.ms).range(20..=60000).suffix(" ms"));
                         if ui.button("Remove").clicked() {
                             drop_step = Some(j)
                         }
@@ -786,7 +789,7 @@ pub fn editor(
                     seq.steps.remove(j);
                 }
                 if ui
-                    .add_enabled(seq.steps.len() < 32, Button::new("Add step"))
+                    .add_enabled(seq.steps.len() < 128, Button::new("Add step"))
                     .clicked()
                 {
                     seq.steps.push(Step {
@@ -1107,6 +1110,7 @@ fn focused_x11() -> Option<HashSet<String>> {
 
 #[derive(Default)]
 pub struct Recorder {
+    pub keyboard: bool,
     filter: crate::precision::Filter,
     pending: Option<(Vec<usize>, Instant)>,
     steps: Vec<Step>,
@@ -1126,20 +1130,59 @@ impl Recorder {
                 _ => keys & (1 << (k - 18)) != 0,
             })
             .collect();
+        self.capture(next, now)
+    }
+    pub fn keyboard_frame(&mut self, state: &eframe::egui::InputState) {
+        use eframe::egui::Key;
+        let mut keys = Vec::new();
+        for (k, on) in [
+            (27, state.modifiers.shift),
+            (28, state.modifiers.ctrl),
+            (29, state.modifiers.alt),
+        ] {
+            if on {
+                keys.push(k);
+            }
+        }
+        for key in &state.keys_down {
+            let id = match key {
+                Key::Space => 23,
+                Key::Enter => 24,
+                Key::Escape => 25,
+                Key::Tab => 26,
+                Key::ArrowUp => 30,
+                Key::ArrowDown => 31,
+                Key::ArrowLeft => 32,
+                Key::ArrowRight => 33,
+                _ => {
+                    let name = format!("Key {}", key.name());
+                    let Some(i) = DEST.iter().position(|s| *s == name) else {
+                        continue;
+                    };
+                    i
+                }
+            };
+            keys.push(id);
+        }
+        keys.sort_unstable();
+        keys.truncate(18);
+        self.capture(keys, Instant::now())
+    }
+    fn capture(&mut self, next: Vec<usize>, now: Instant) {
         if let Some((old, t)) = &self.pending {
             if next == *old {
                 return;
             }
-            if self.steps.len() < 32 {
+            if self.steps.len() < 128 {
                 self.steps.push(Step {
                     led: None,
                     rumble: [0; 2],
                     key: old.first().copied().unwrap_or(17),
-                    chord: old.iter().copied().skip(1).collect(),
+                    chord: old.iter().copied().skip(1).take(17).collect(),
                     ms: now
                         .saturating_duration_since(*t)
                         .as_millis()
-                        .clamp(20, 3000) as u64,
+                        .clamp(20, 60000) as u64,
                 })
             }
         }
@@ -1148,7 +1191,7 @@ impl Recorder {
         }
     }
     pub fn finish(mut self, p: &Profile) -> Option<Sequence> {
-        self.feed(p, Frame::default(), Instant::now());
+        self.capture(vec![], Instant::now());
         while self.steps.last().is_some_and(|s| s.key == 17) {
             self.steps.pop();
         }
@@ -1594,4 +1637,24 @@ fn transition_edges() {
         total += e.delta[0];
     }
     assert!((58..=60).contains(&total));
+}
+
+#[test]
+fn recorded_keys_and_pause() {
+    let t = Instant::now();
+    let mut rec = Recorder::default();
+    for (ms, keys) in [
+        (0, vec![28, 34]),
+        (120, vec![28]),
+        (250, vec![]),
+        (5250, vec![35]),
+        (5350, vec![]),
+    ] {
+        rec.capture(keys, t + Duration::from_millis(ms));
+    }
+    let seq = rec.finish(&Profile::default()).unwrap();
+    assert_eq!(seq.steps.len(), 4);
+    assert_eq!(seq.steps[0].chord, [34]);
+    assert_eq!(seq.steps[1].key, 28);
+    assert_eq!((seq.steps[2].key, seq.steps[2].ms), (17, 5000));
 }

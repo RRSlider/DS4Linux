@@ -195,7 +195,9 @@ impl Controls {
         self.latest = f;
         let p = &self.bank.list[self.current()];
         if let Some(r) = self.recording.as_mut() {
-            r.feed(p, f, std::time::Instant::now())
+            if !r.keyboard {
+                r.feed(p, f, std::time::Instant::now())
+            }
         }
         if self.preview_profile.as_ref() != Some(p) {
             self.preview_profile = Some(p.clone());
@@ -312,13 +314,23 @@ impl Controls {
         if cycle && self.worker.is_none() {
             self.notice = "Start primary output before cycling profiles".into();
         }
+        let mut halt = false;
         if let Some(w) = self.worker.as_ref() {
             for action in w.events.try_iter().take(16).chain(cycle.then_some(3)) {
                 match action {
                     1 => self.notice = format!("Battery   {status}"),
                     2 => self.notice = "Gyro toggled for this session".into(),
-                    3 => {
-                        let next = (self.current() + 1) % self.bank.list.len();
+                    5 => {
+                        halt = true;
+                        break;
+                    }
+                    3 | 6 | 7 => {
+                        let n = self.bank.list.len();
+                        let next = match action {
+                            6 => (self.current() + n - 1) % n,
+                            7 => self.bank.index,
+                            _ => (self.current() + 1) % n,
+                        };
                         if dev.is_some() && w.changes.send(self.bank.list[next].clone()).is_ok() {
                             self.active = Some(next);
                             self.notice = "Profile changed until next automatic switch".into();
@@ -336,6 +348,9 @@ impl Controls {
                 }
             }
         }
+        if halt {
+            self.stop_outputs();
+        }
         if !self.import_notes.is_empty() {
             Window::new("Windows profile import").default_width(470.).show(ui.ctx(),|ui|{
 ui.label("Review imported values before starting. Program launches and Windows macros are skipped.");
@@ -343,7 +358,17 @@ ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes
         }
         if self.recording.is_some() {
             ui.heading("Recording button combinations");
-            ui.label("Recording mapped controls. Analog trigger travel becomes a digital press. Up to 32 steps.");
+            if let Some(rec) = self.recording.as_mut().filter(|r| r.keyboard) {
+                if !ui.input(|i| i.focused) {
+                    self.recording = None;
+                    self.notice = "Keyboard recording cancelled on focus loss".into();
+                    return;
+                }
+                ui.label("Recording supported keys in this window only. Click Finish with the mouse. Leaving this window discards this recording.");
+                ui.input(|state| rec.keyboard_frame(state));
+            } else {
+                ui.label("Recording mapped controller buttons. Analog travel becomes a digital press. Up to 128 steps.");
+            }
             if ui.button("Finish recording").clicked() {
                 let p = &mut self.bank.list[self.bank.index];
                 if let Some(seq) = self.recording.take().unwrap().finish(p) {
@@ -498,24 +523,26 @@ ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes
         ui.add_space(10.);
         let p = &mut bank.list[if unlocked { bank.index } else { selected }];
         if self.tab == 4 && unlocked {
-            if self.recording.is_some() {
-                ui.label("Recording resolved buttons and chords, up to 32 steps.");
-                if ui.button("Finish recording").clicked() {
-                    if let Some(seq) = self.recording.take().unwrap().finish(p) {
-                        p.actions.sequences.push(seq)
-                    } else {
-                        self.notice = "No steps or free triggers".into()
-                    }
+            ui.horizontal_wrapped(|ui| {
+                let room = p.actions.sequences.len() < 16;
+                if ui
+                    .add_enabled(
+                        room && dev.is_some(),
+                        Button::new("Record controller buttons"),
+                    )
+                    .clicked()
+                {
+                    self.recording = Some(Default::default());
                 }
-            } else if ui
-                .add_enabled(
-                    dev.is_some() && p.actions.sequences.len() < 16,
-                    Button::new("Record controller buttons"),
-                )
-                .clicked()
-            {
-                self.recording = Some(Default::default())
-            }
+                if ui
+                    .add_enabled(room, Button::new("Record keys in this window"))
+                    .clicked()
+                {
+                    let mut rec = crate::actions::Recorder::default();
+                    rec.keyboard = true;
+                    self.recording = Some(rec);
+                }
+            });
         }
         if self.tab >= 3 {
             card().show(ui, |ui| {
