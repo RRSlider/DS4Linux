@@ -1,4 +1,4 @@
-# DS4Linux 3.0.0 preview for Windows x64
+# DS4Linux 3.0.1 preview for Windows x64
 
 Portable, unsigned preview. Extract the whole ZIP and open DS4Linux.exe as a normal user. Use a graphics driver with OpenGL support. No service, installer or driver is bundled. The executable runs on Windows directly. Wine was used for development testing only.
 

@@ -233,7 +233,7 @@ impl Engine {
             if self.consumed[i] || s.trigger.modifier.is_none_or(|j| down(f.buttons, j)) {
                 if s.source < 14 {
                     input.buttons &= !(1 << s.source);
-                } else if on {
+                } else if self.consumed[i] {
                     let remaining = (14..18).find(|&k| k != s.source && down(input.buttons, k));
                     input.buttons &= (1 << 14) - 1;
                     if let Some(k) = remaining {
@@ -1671,4 +1671,36 @@ fn recorded_keys_and_pause() {
     assert_eq!(seq.steps[0].chord, [34]);
     assert_eq!(seq.steps[1].key, 28);
     assert_eq!((seq.steps[2].key, seq.steps[2].ms), (17, 5000));
+}
+
+#[test]
+fn directional_chord_release() {
+    let mut p = Profile::default();
+    let t = Instant::now();
+    for i in 0..4 {
+        p.actions.sequences = vec![Sequence {
+            source: 14 + i,
+            trigger: Trigger {
+                modifier: Some(4),
+                special: 1,
+                ..Default::default()
+            },
+            mode: 0,
+            steps: vec![],
+        }];
+        for dir in [i * 2, i * 2 + 1, (i * 2 + 7) % 8] {
+            let f = |buttons| Frame {
+                buttons,
+                ..Default::default()
+            };
+            let mut e = Engine::default();
+            e.process(&p, f(0), t);
+            let bit = 1 << (14 + dir);
+            let held = e.process(&p, f(bit | 16), t);
+            let released = e.process(&p, f(bit), t);
+            assert_eq!(&held[17..], &released[17..], "source {i} direction {dir}");
+            e.process(&p, f(0), t);
+            assert_ne!(&e.process(&p, f(bit), t)[17..], &[0, 0]);
+        }
+    }
 }

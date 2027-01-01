@@ -1,4 +1,4 @@
-# DS4Linux 3.0.0
+# DS4Linux 3.0.1
 
 **Windows x64 preview** — see [Windows setup and limitations](WINDOWS.md). The rest of this guide covers Linux.
 

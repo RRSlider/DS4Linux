@@ -1,4 +1,4 @@
-# DS4Linux 3.0.0 verification
+# DS4Linux 3.0.1 verification
 
 The milestones are source commits in order. The release bundles them in one Linux build and a Windows x64 preview. Ordinary tests include shared tests on both targets. Windows tests ran in an isolated Wine environment on Linux.
 
@@ -13,6 +13,7 @@ The milestones are source commits in order. The release bundles them in one Linu
 | 2.6 | 65 | 62 | Bounded CSV export, round trip, invalid input, existing file protection |
 | 2.7 | 67 | 64 | Corrupt and truncated Bluetooth packets, recovery and DualSense reset |
 | 3.0 | 69 | 65 | Keyboard modifier ordering and XML migration integration |
+| 3.0.1 | 70 | 66 | Modifier-first release of each D-pad direction and adjacent diagonals |
 
 Both targets passed Clippy with warnings denied. The wired DS4 V2 run on Linux passed 15 extra checks, including virtual layouts, SDL2, evdev, peripheral creation, local DSU, simulated reconnect, KDE callback and controller I/O. The virtual pen registered. Desktop cursor placement still depends on the compositor. System SDL2 and a second SDL2 runtime both passed Xbox and PS4 movement, button and neutral checks in the test client. The controller was idle. No commercial game was launched. The Linux build replayed 30,001 captured USB reports.
 
