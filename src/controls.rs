@@ -1,0 +1,569 @@
+use crate::{bridge::*, card, mint, muted, pad::Device};
+use eframe::egui::*;
+#[path = "desktop.rs"]
+mod desktop;
+#[path = "editor.rs"]
+mod editor;
+pub struct Controls {
+    updates: crate::release::Updates,
+    dsu: Option<crate::dsu::Stream>,
+    games: Vec<(String, String)>,
+    helper: Option<crate::games::Helper>,
+    tray: Option<ksni::blocking::Handle<crate::integration::Tray>>,
+    more: crate::integration::Slots,
+
+    recording: Option<crate::actions::Recorder>,
+    prefs: editor::Preferences,
+    last_prefs: editor::Preferences,
+    last_dark: Option<bool>,
+    pick: Option<usize>,
+    delete: Option<usize>,
+    latest: crate::pad::Frame,
+    filter: String,
+    filename: String,
+    closing: bool,
+    allow_close: bool,
+    pub page: usize,
+    pub readings: bool,
+    preview_enabled: bool,
+    log: std::collections::VecDeque<String>,
+    epoch: std::time::Instant,
+    state: String,
+    error: String,
+    last_notice: String,
+    preview: crate::actions::Engine,
+    preview_profile: Option<Profile>,
+    values: [i32; 19],
+    active: Option<usize>,
+    pub resume: Option<String>,
+    axes: std::collections::VecDeque<[u8; 4]>,
+    samples: std::collections::VecDeque<[i16; 2]>,
+    pub tab: usize,
+    bank: Bank,
+    saved: Bank,
+    blocked: bool,
+    notice: String,
+    worker: Option<Bridge>,
+    fx: Option<evdev::FFEffect>,
+    light: Option<Light>,
+}
+impl Default for Controls {
+    fn default() -> Self {
+        let mut blocked = false;
+        let mut notice = String::new();
+        let bank = Bank::path()
+            .and_then(|p| Bank::load(&p))
+            .unwrap_or_else(|e| {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    blocked = true;
+                    notice =
+                        format!("Cannot load profiles. Saving disabled to protect your file. {e}")
+                }
+                Bank {
+                    index: 0,
+                    list: vec![Profile::default()],
+                }
+            });
+        let prefs = editor::Preferences::load();
+        Self {
+            tray: None,
+            updates: Default::default(),
+            more: Default::default(),
+            games: vec![],
+            helper: None,
+            dsu: None,
+            closing: false,
+            recording: None,
+            last_prefs: prefs.clone(),
+            last_dark: None,
+            pick: None,
+            delete: None,
+            latest: crate::pad::Frame {
+                axis: [128; 4],
+                ..Default::default()
+            },
+            filter: String::new(),
+            filename: String::new(),
+            allow_close: false,
+            tab: 1,
+            page: 0,
+            readings: prefs.readings,
+            preview_enabled: prefs.preview,
+            prefs,
+            log: Default::default(),
+            epoch: std::time::Instant::now(),
+            state: String::new(),
+            error: String::new(),
+            last_notice: String::new(),
+            preview: Default::default(),
+            preview_profile: None,
+            values: [0; 19],
+            active: None,
+            resume: None,
+            axes: Default::default(),
+            samples: Default::default(),
+            saved: bank.clone(),
+            bank,
+            blocked,
+            notice,
+            worker: None,
+            fx: None,
+            light: None,
+        }
+    }
+}
+impl Controls {
+    pub fn install_tray(&mut self, ctx: &Context) {
+        use ksni::blocking::TrayMethods;
+        match crate::integration::Tray(ctx.clone()).spawn() {
+            Ok(h) => self.tray = Some(h),
+            Err(e) => self.notice = format!("Tray unavailable: {e}"),
+        }
+    }
+    pub fn available(&self, id: &str) -> bool {
+        self.resume.as_ref().is_none_or(|s| s == id) && !self.more.claimed(id)
+    }
+
+    pub fn motion(&mut self, f: crate::pad::Frame) {
+        self.latest = f;
+        let p = &self.bank.list[self.current()];
+        if let Some(r) = self.recording.as_mut() {
+            r.feed(p, f, std::time::Instant::now())
+        }
+        if self.preview_profile.as_ref() != Some(p) {
+            self.preview_profile = Some(p.clone());
+            self.preview = Default::default();
+        }
+        self.values = self.preview.process(p, f, std::time::Instant::now());
+        self.axes.push_back(f.axis);
+        if self.axes.len() > 180 {
+            self.axes.pop_front();
+        }
+        if f.basic {
+            self.samples.clear();
+            return;
+        }
+        self.samples.push_back([f.motion[1], f.motion[0]]);
+        if self.samples.len() > 180 {
+            self.samples.pop_front();
+        }
+    }
+    fn center(&self) -> Option<[i8; 4]> {
+        if self.axes.len() < 180 {
+            return None;
+        }
+        let avg = std::array::from_fn(|i| {
+            (self.axes.iter().map(|v| v[i] as f32).sum::<f32>() / 180. - 127.5).round() as i8
+        });
+        self.axes
+            .iter()
+            .all(|a| {
+                (0..4).all(|i| {
+                    avg[i].unsigned_abs() <= 24 && (a[i] as i16 - 128 - avg[i] as i16).abs() <= 6
+                })
+            })
+            .then_some(avg)
+    }
+    fn bias(&self) -> Option<[i16; 2]> {
+        if self.samples.len() < 180 {
+            return None;
+        }
+        let avg = std::array::from_fn(|i| {
+            (self.samples.iter().map(|s| s[i] as i32).sum::<i32>() / 180) as i16
+        });
+        if avg.iter().any(|v| v.unsigned_abs() > 100) {
+            return None;
+        }
+        self.samples
+            .iter()
+            .all(|s| s[0].abs_diff(avg[0]) < 40 && s[1].abs_diff(avg[1]) < 40)
+            .then_some(avg)
+    }
+    fn current(&self) -> usize {
+        if self.worker.is_some() {
+            self.active.unwrap_or(self.bank.index)
+        } else {
+            self.bank.index
+        }
+    }
+
+    pub fn corrected(&self, f: crate::pad::Frame, i: usize) -> Vec2 {
+        let [x, y] = self.bank.list[self.current()].corrected(f, i);
+        vec2(x, y)
+    }
+    pub fn zone(&self, i: usize) -> f32 {
+        self.bank.list[self.current()].zone[i] as f32
+    }
+    pub fn disconnect(&mut self) {
+        self.dsu = None;
+        self.worker = None;
+        self.recording = None;
+        self.axes.clear();
+        self.latest = crate::pad::Frame {
+            axis: [128; 4],
+            ..Default::default()
+        };
+        self.samples.clear();
+        self.preview_profile = None;
+        self.values = [0; 19];
+        self.active = None;
+        self.light = None;
+        self.fx = None;
+    }
+    pub fn tabs(&mut self, ui: &mut Ui, dev: Option<&Device>, status: &str, rate: f32) {
+        if self.worker.as_ref().is_some_and(Bridge::finished) {
+            self.resume = None;
+            self.notice = self
+                .worker
+                .take()
+                .unwrap()
+                .end()
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+        }
+        if let Some(rx) = self.worker.as_ref().and_then(|w| w.switched.as_ref()) {
+            for next in rx.try_iter() {
+                self.active = Some(next)
+            }
+        }
+        if self.recording.is_some() {
+            ui.heading("Recording button combinations");
+            ui.label("Release all buttons between steps. Up to 32 steps.");
+            if ui.button("Finish recording").clicked() {
+                let p = &mut self.bank.list[self.bank.index];
+                if let Some(seq) = self.recording.take().unwrap().finish(p) {
+                    p.actions.sequences.push(seq)
+                } else {
+                    self.notice = "No steps or free triggers".into()
+                }
+            }
+            if ui.button("Cancel recording").clicked() {
+                self.recording = None
+            }
+            return;
+        }
+        let was = self.page;
+        self.pages(ui, dev, status, rate);
+        if was != 1 {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(
+                muted(),
+                format!("Profile    {}", self.bank.list[self.current()].name),
+            );
+            if self.bank != self.saved {
+                ui.colored_label(Color32::from_rgb(150, 78, 0), "Unsaved changes");
+                if self.worker.is_none() && ui.button("Revert all").clicked() {
+                    self.bank = self.saved.clone();
+                    self.notice.clear();
+                }
+            }
+        });
+        ui.add_space(6.);
+        if self.preview_enabled && dev.is_some() && matches!(self.tab, 1 | 3 | 4) {
+            let v = &self.values;
+            let mut buttons: Vec<_> = (0..11).filter(|&i| v[i] != 0).map(|i| DEST[i]).collect();
+            for (idx, value, k) in [(17, 1, 12), (17, -1, 14), (18, 1, 13), (18, -1, 11)] {
+                if v[idx] == value {
+                    buttons.push(DEST[k])
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(mint(), "Local preview");
+                ui.monospace(format!(
+                    "L {:4} {:4}   R {:4} {:4}   LT {:3}   RT {:3}",
+                    v[11] * 100 / 32767,
+                    v[12] * 100 / 32767,
+                    v[13] * 100 / 32767,
+                    v[14] * 100 / 32767,
+                    v[15],
+                    v[16]
+                ));
+                for i in 0..crate::aux::CODES.len() {
+                    if self.preview.keys & (1 << i) != 0 {
+                        buttons.push(DEST[18 + i])
+                    }
+                }
+                ui.label(buttons.join(" + "));
+            });
+        }
+        if self.tab == 0 {
+            return;
+        }
+        let unlocked = self.worker.is_none();
+        if !unlocked {
+            ui.colored_label(muted(), "Press Stop to edit the active profile.");
+        }
+        if unlocked {
+            self.manage(ui)
+        }
+        if self.tab == 1 {
+            self.diagram(ui)
+        }
+        let selected = self.current();
+        let center = self.center();
+        let bias = self.bias();
+        let bank = &mut self.bank;
+        card().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            if !unlocked {
+                ui.label(format!(
+                    "Active    {}    /    Fallback    {}",
+                    bank.list[selected].name, bank.list[bank.index].name
+                ));
+                return;
+            }
+            ui.add_enabled_ui(unlocked, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ComboBox::from_id_salt("profile")
+                        .selected_text(&bank.list[bank.index].name)
+                        .show_ui(ui, |ui| {
+                            for (i, p) in bank.list.iter().enumerate() {
+                                ui.selectable_value(&mut bank.index, i, &p.name);
+                            }
+                        });
+                    ui.add(
+                        TextEdit::singleline(&mut bank.list[bank.index].name)
+                            .char_limit(25)
+                            .desired_width(132.),
+                    );
+                    if ui.button("New").clicked() {
+                        bank.index = bank.list.len();
+                        bank.list.push(Profile {
+                            name: format!("Profile {}", bank.index + 1),
+                            ..Default::default()
+                        });
+                    }
+                    if ui.button("Duplicate").clicked() {
+                        let mut p = bank.list[bank.index].clone();
+                        p.actions.game.clear();
+                        bank.index = bank.list.len();
+                        p.name = format!("Profile {}", bank.index + 1);
+                        bank.list.push(p);
+                    }
+                    if ui.button("Reset profile").clicked() {
+                        let name = bank.list[bank.index].name.clone();
+                        bank.list[bank.index] = Profile {
+                            name,
+                            ..Default::default()
+                        };
+                    }
+                    if ui
+                        .add_enabled(!self.blocked, Button::new("Save all"))
+                        .clicked()
+                    {
+                        self.notice = match Bank::path().and_then(|path| bank.save(&path)) {
+                            Ok(()) => {
+                                self.saved = bank.clone();
+                                "Profiles saved".into()
+                            }
+                            Err(e) => e.to_string(),
+                        }
+                    }
+                });
+            });
+        });
+        ui.add_space(10.);
+        let p = &mut bank.list[if unlocked { bank.index } else { selected }];
+        if self.tab == 4 && unlocked {
+            if self.recording.is_some() {
+                ui.label("Recording one button at a time, up to 32 steps.");
+                if ui.button("Finish recording").clicked() {
+                    if let Some(seq) = self.recording.take().unwrap().finish(p) {
+                        p.actions.sequences.push(seq)
+                    } else {
+                        self.notice = "No steps or free triggers".into()
+                    }
+                }
+            } else if ui
+                .add_enabled(
+                    dev.is_some() && p.actions.sequences.len() < 16,
+                    Button::new("Record controller buttons"),
+                )
+                .clicked()
+            {
+                self.recording = Some(Default::default())
+            }
+        }
+        if self.tab >= 3 {
+            card().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add_enabled_ui(unlocked, |ui| {
+                    crate::actions::editor(ui, &mut p.actions, bias, self.tab == 4)
+                });
+            });
+            return;
+        }
+        if self.tab == 1 {
+            card().show(ui,|ui|{
+ui.set_min_width(ui.available_width());
+ui.horizontal(|ui|{ui.strong("Output");ui.add_enabled_ui(unlocked,|ui|{ComboBox::from_id_salt("output").selected_text(MODES[p.output_mode]).show_ui(ui,|ui|{for(i,m)in MODES.iter().enumerate(){ui.selectable_value(&mut p.output_mode,i,*m);}});});});
+if p.output_mode==1 {ui.label("If SDL games miss the virtual pad, launch the game with SDL_JOYSTICK_HIDAPI_PS4=0");}
+ui.horizontal_wrapped(|ui|{
+if ui.add_enabled(unlocked&&center.is_some(),Button::new("Set resting centers")).on_hover_text("Leave both sticks still near center for one second").clicked(){p.center=center.unwrap()}
+if ui.add_enabled(unlocked,Button::new("Reset centers")).clicked(){p.center=[0;4]}
+ui.monospace(format!("Offsets {:?}",p.center));
+});
+ui.add_enabled_ui(unlocked,|ui|{
+ui.horizontal(|ui|{ui.checkbox(&mut p.grab,"Exclusive gamepad input");ui.checkbox(&mut p.swap,"Swap sticks");});
+ui.colored_label(muted(),"Exclusive mode blocks duplicate evdev input. Games using raw HID can still see the DS4.");
+ui.separator();
+ui.columns(2,|cols|{for (i,col) in cols.iter_mut().enumerate(){
+col.label(["Left stick","Right stick"][i]);
+col.add(Slider::new(&mut p.zone[i],0..=50).suffix("%").text("Radial dead zone"));
+col.horizontal(|ui|{ui.checkbox(&mut p.flip_x[i],"Invert X");ui.checkbox(&mut p.flip[i],"Invert Y");});
+col.add(Slider::new(&mut p.curves[i],-75..=150).text("Curve"));
+col.label("0 linear, negative faster, positive finer near center");
+}});
+ui.separator();
+crate::tuning::edit(ui,p);Grid::new("remap").spacing([16.,7.]).show(ui,|ui|{
+for i in 0..9{
+for j in [i,i+9]{
+ui.label(SRC[j]);ComboBox::from_id_salt(j).selected_text(DEST[p.map[j]]).width(145.).show_ui(ui,|ui|{
+for (k,s) in DEST.iter().enumerate(){ui.selectable_value(&mut p.map[j],k,*s);}
+});
+}
+ui.end_row();
+}});
+});
+});
+            ui.label("Start output before launching a game. Save all keeps your settings across restarts.");
+        } else {
+            card().show(ui,|ui|{
+ui.set_min_width(ui.available_width());ui.strong("Light bar");
+ui.horizontal(|ui|{
+ui.add_enabled_ui(unlocked,|ui|{ui.color_edit_button_srgb(&mut p.rgb);});
+ui.monospace(format!("#{:02X}{:02X}{:02X}",p.rgb[0],p.rgb[1],p.rgb[2]));
+if ui.add_enabled(dev.is_some(),Button::new("Apply color")).clicked(){
+let result=(||{if self.light.is_none(){self.light=Some(Light::open(dev.unwrap())?);}
+self.light.as_mut().unwrap().set(p.rgb)})();
+self.notice=match result{Ok(())=>"Light command sent".into(),Err(e)=>e.to_string()};
+}
+if ui.button("Restore").clicked(){self.light=None;self.notice.clear()}
+});
+ui.colored_label(muted(),"Color applies for this session. Restore returns to the driver’s original RGB values.");
+});
+            ui.add_space(10.);
+            card().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.strong("Rumble intensity");
+                for i in 0..2 {
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(
+                            unlocked,
+                            Slider::new(&mut p.gain[i], 0..=100)
+                                .suffix("%")
+                                .text(["Heavy motor", "Light motor"][i]),
+                        );
+                        if ui
+                            .add_enabled(dev.is_some(), Button::new("Pulse 300 ms"))
+                            .clicked()
+                        {
+                            let mut gain = [0; 2];
+                            gain[i] = p.gain[i];
+                            match pulse(dev.unwrap(), gain) {
+                                Ok(fx) => {
+                                    self.fx = Some(fx);
+                                    self.notice = "Pulse sent".into()
+                                }
+                                Err(e) => self.notice = e.to_string(),
+                            }
+                        }
+                    });
+                }
+                ui.colored_label(
+                    muted(),
+                    "Intensity also scales game rumble through the virtual Xbox controller.",
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn preview_resets_after_edit() {
+    let mut c = Controls::default();
+    c.bank = Bank {
+        list: vec![Profile::default()],
+        index: 0,
+    };
+    let mut f = crate::pad::Frame {
+        axis: [128; 4],
+        buttons: 2,
+        ..Default::default()
+    };
+    c.motion(f);
+    assert_eq!(c.values[0], 1);
+    c.bank.list[0].map[1] = 1;
+    c.motion(f);
+    assert_eq!(&c.values[..2], &[0, 1]);
+    f.buttons = 0;
+    for _ in 0..180 {
+        c.motion(f)
+    }
+    assert_eq!(c.bias(), Some([0; 2]));
+    c.disconnect();
+    assert_eq!(c.values, [0; 19]);
+    assert!(c.bias().is_none());
+}
+#[test]
+fn calibration_guards() {
+    let mut c = Controls::default();
+    for _ in 0..180 {
+        c.motion(crate::pad::Frame {
+            axis: [122; 4],
+            motion: [320; 6],
+            ..Default::default()
+        })
+    }
+    assert!(c.bias().is_none());
+    assert_eq!(c.center(), Some([-6; 4]));
+    c.motion(crate::pad::Frame {
+        axis: [255; 4],
+        ..Default::default()
+    });
+    assert_eq!(c.center(), None);
+}
+#[test]
+#[ignore]
+fn simulated_reconnect() {
+    let d = Device::open().unwrap();
+    let mut c = Controls::default();
+    c.bank = Bank {
+        list: vec![Profile::default()],
+        index: 0,
+    };
+    c.saved = c.bank.clone();
+    let ctx = Context::default();
+    c.resume = Some("wrong controller".into());
+    let _ = ctx.run(Default::default(), |ctx| c.chrome(ctx, Some(&d), ""));
+    assert!(c.worker.is_none());
+    c.resume = Some(d.identity.clone());
+    for _ in 0..2 {
+        let _ = ctx.run(Default::default(), |ctx| c.chrome(ctx, Some(&d), ""));
+        assert!(c.worker.is_some());
+        assert!(Bridge::configured(&d, &c.bank).is_err());
+        c.disconnect();
+    }
+}
+#[test]
+fn close_guard_and_preferences() {
+    let mut app = Controls::default();
+    app.bank.list[0].name.push_str(" changed");
+    let ctx = Context::default();
+    let mut input = RawInput::default();
+    input
+        .viewports
+        .get_mut(&ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(ViewportEvent::Close);
+    let _ = ctx.run(input, |c| app.chrome(c, None, ""));
+    assert!(app.closing);
+    assert!(!app.allow_close);
+    let s = serde_json::to_vec(&app.prefs).unwrap();
+    let p: editor::Preferences = serde_json::from_slice(&s).unwrap();
+    assert!(p == app.prefs);
+}

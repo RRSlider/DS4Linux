@@ -1,0 +1,603 @@
+use super::*;
+impl Controls {
+    fn record(&mut self, s: impl Into<String>) {
+        let age = self.epoch.elapsed().as_secs();
+        self.log.push_front(format!(
+            "{:02}:{:02}:{:02}     {}",
+            age / 3600,
+            age / 60 % 60,
+            age % 60,
+            s.into()
+        ));
+        self.log.truncate(200);
+    }
+    pub fn chrome(&mut self, ctx: &Context, dev: Option<&Device>, status: &str) {
+        if !self.allow_close
+            && self.bank != self.saved
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.closing = true
+        }
+        if self.closing {
+            Modal::new(Id::new("exit")).show(ctx, |ui| {
+                ui.heading("Save profile changes before closing?");
+                ui.label(&self.notice);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!self.blocked, Button::new("Save and close"))
+                        .clicked()
+                    {
+                        self.save();
+                        self.allow_close = self.bank == self.saved;
+                    }
+                    if ui.button("Discard and close").clicked() {
+                        self.allow_close = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.closing = false
+                    }
+                });
+            });
+            if self.allow_close {
+                ctx.send_viewport_cmd(ViewportCommand::Close)
+            }
+        }
+        if let Some(d) = dev {
+            if self.worker.is_none() && self.resume.as_ref() == Some(&d.identity) {
+                match Bridge::configured(d, &self.bank) {
+                    Ok(w) => {
+                        self.worker = Some(w);
+                        self.notice = "Controller reconnected".into()
+                    }
+                    Err(e) => {
+                        self.notice = e.to_string();
+                        self.resume = None
+                    }
+                }
+            }
+        }
+        if self.recording.is_some() && (self.page != 1 || self.tab != 4) {
+            self.recording = None
+        }
+        self.more.tick(dev);
+        let running = self.worker.is_some();
+        let summary = format!(
+            "{}   /   {}",
+            if dev.is_none() {
+                "Disconnected"
+            } else if dev.unwrap().bt {
+                "Bluetooth"
+            } else {
+                "USB"
+            },
+            if running {
+                MODES[self.bank.list[self.current()].output_mode]
+            } else {
+                "Output stopped"
+            }
+        );
+        let state = format!("{}   /   {}", summary, self.bank.list[self.current()].name);
+        if state != self.state {
+            if self.prefs.notify
+                && !self.state.is_empty()
+                && state.split(" / ").next() != self.state.split(" / ").next()
+                || (self.prefs.notify && running && self.active.is_some())
+            {
+                let text = state.clone();
+                std::thread::spawn(move || {
+                    let _ = std::process::Command::new("/usr/bin/notify-send")
+                        .args(["-a", "DS4Linux", "--", "DS4Linux", &text])
+                        .status();
+                });
+            }
+            self.record(&state);
+            self.state = state
+        }
+        if dev.is_none() && !status.is_empty() && self.error != status {
+            self.record(status);
+            self.error = status.into()
+        }
+        if dev.is_some() {
+            self.error.clear()
+        }
+        if !self.notice.is_empty() && self.notice != self.last_notice {
+            self.record(self.notice.clone());
+        }
+        self.last_notice = self.notice.clone();
+        TopBottomPanel::top("navigation")
+            .frame(
+                Frame::new()
+                    .fill(crate::card_color())
+                    .inner_margin(Margin::symmetric(14, 6))
+                    .stroke(Stroke::new(1_f32, crate::line())),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 21.;
+                    for (i, name) in [
+                        "Controllers",
+                        "Profiles",
+                        "Auto Profiles",
+                        "Output Slots",
+                        "Settings",
+                        "Log",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        let selected = self.page == i;
+                        let r = ui.add(
+                            Button::new(RichText::new(*name).size(14.).color(if selected {
+                                crate::blue()
+                            } else {
+                                crate::ink()
+                            }))
+                            .frame(false)
+                            .min_size(vec2(0., 30.)),
+                        );
+                        if r.clicked() {
+                            self.page = i;
+                        }
+                        if selected || r.hovered() {
+                            ui.painter().hline(
+                                r.rect.x_range(),
+                                r.rect.bottom() + 5.,
+                                Stroke::new(if selected { 3_f32 } else { 1_f32 }, crate::blue()),
+                            );
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("DS4Linux")
+                                .size(17.)
+                                .strong()
+                                .color(crate::blue()),
+                        );
+                    });
+                });
+            });
+        TopBottomPanel::bottom("status")
+            .frame(
+                Frame::new()
+                    .fill(crate::card_color())
+                    .inner_margin(Margin::symmetric(14, 8))
+                    .stroke(Stroke::new(1_f32, crate::line())),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(10., 10.), Sense::hover());
+                    ui.painter().circle_filled(
+                        r.center(),
+                        4.,
+                        if running {
+                            crate::mint()
+                        } else {
+                            crate::muted()
+                        },
+                    );
+                    ui.label(summary);
+                    if self.dsu.is_some() {
+                        ui.colored_label(mint(), "DSU");
+                    }
+                    if self.more.active() > 0 {
+                        ui.label(format!("+{} slots", self.more.active()));
+                    }
+                    if (self.more.active() > 0 || self.dsu.is_some())
+                        && ui.button("Stop all").clicked()
+                    {
+                        self.resume = None;
+                        self.worker = None;
+                        self.active = None;
+                        self.more.stop_all();
+                        self.dsu = None;
+                        self.notice = "All outputs stopped".into();
+                    }
+                    if self.bank != self.saved {
+                        ui.colored_label(Color32::from_rgb(164, 89, 5), "Unsaved");
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                running
+                                    || self.resume.is_some()
+                                    || (self.recording.is_none()
+                                        && dev.is_some()
+                                        && self.bank.conflict().is_none()),
+                                Button::new(
+                                    RichText::new(if running || self.resume.is_some() {
+                                        "Stop"
+                                    } else {
+                                        "Start"
+                                    })
+                                    .strong()
+                                    .color(crate::bg()),
+                                )
+                                .fill(crate::blue())
+                                .min_size(vec2(98., 29.)),
+                            )
+                            .on_hover_text("Start or stop the selected output")
+                            .clicked()
+                        {
+                            if running || self.resume.is_some() {
+                                self.resume = None;
+                                self.worker = None;
+                                self.notice.clear()
+                            } else if let Some(d) = dev {
+                                match Bridge::configured(d, &self.bank) {
+                                    Ok(b) => {
+                                        self.active = None;
+                                        self.resume = Some(d.identity.clone());
+                                        self.worker = Some(b);
+                                        self.notice.clear()
+                                    }
+                                    Err(e) => self.notice = format!("Cannot start output: {e}"),
+                                }
+                            }
+                        }
+                        if self.bank != self.saved
+                            && self.worker.is_none()
+                            && ui
+                                .add_enabled(!self.blocked, Button::new("Save all"))
+                                .clicked()
+                        {
+                            self.save()
+                        }
+                        ui.colored_label(
+                            muted(),
+                            format!("Profile   {}", self.bank.list[self.current()].name),
+                        );
+                    });
+                });
+            });
+    }
+    fn save(&mut self) {
+        self.notice = match Bank::path().and_then(|p| self.bank.save(&p)) {
+            Ok(()) => {
+                self.saved = self.bank.clone();
+                "Profiles saved".into()
+            }
+            Err(e) => e.to_string(),
+        };
+    }
+    pub(super) fn pages(&mut self, ui: &mut Ui, dev: Option<&Device>, status: &str, rate: f32) {
+        let idx = self.current();
+        if let Some(msg) = self.bank.conflict() {
+            ui.colored_label(Color32::from_rgb(190, 73, 44), msg);
+        }
+        let unlocked = self.worker.is_none();
+        if !self.notice.is_empty() && (self.notice != "Profiles saved" || self.saved == self.bank) {
+            ui.colored_label(crate::blue(), &self.notice);
+        }
+        match self.page {
+            0 => {
+                let Some(d) = dev else {
+                    if self.resume.is_some() {
+                        ui.label("Waiting for the same controller to resume. Stop cancels.");
+                    }
+                    ui.heading("No controller connected");
+                    ui.label(status);
+                    ui.label("Connect a DualShock 4 or DualSense by USB or pair Wireless Controller in Bluetooth settings.");
+                    return;
+                };
+                card().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    Grid::new("devices")
+                        .spacing([22., 8.])
+                        .min_col_width(12.)
+                        .show(ui, |ui| {
+                            for title in [
+                                "#",
+                                "Controller",
+                                "Connection",
+                                "Exclusive",
+                                "Battery",
+                                "Selected profile",
+                                "",
+                            ] {
+                                ui.colored_label(muted(), title);
+                            }
+                            ui.end_row();
+                            ui.label("1");
+                            ui.strong(crate::pad::model(d.pid).unwrap_or("Gamepad"))
+                                .on_hover_text(d.node.display().to_string());
+                            ui.label(if d.bt { "Bluetooth" } else { "USB" });
+                            ui.label(
+                                if !unlocked
+                                    && self.bank.list[idx].grab
+                                    && self.bank.list[idx].output_mode != 3
+                                {
+                                    "Yes"
+                                } else {
+                                    "No"
+                                },
+                            );
+                            ui.label(status);
+                            ui.add_enabled_ui(unlocked, |ui| {
+                                ComboBox::from_id_salt("controller_profile")
+                                    .width(135.)
+                                    .selected_text(&self.bank.list[idx].name)
+                                    .show_ui(ui, |ui| {
+                                        for (i, p) in self.bank.list.iter().enumerate() {
+                                            ui.selectable_value(&mut self.bank.index, i, &p.name);
+                                        }
+                                    });
+                            });
+                            if ui.button("Edit").clicked() {
+                                self.page = 1;
+                                self.tab = 1
+                            }
+                            ui.end_row();
+                        });
+                });
+                ui.add_space(10.);
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.readings, "Controller readings");
+                    ui.colored_label(
+                        muted(),
+                        if rate > 0. {
+                            format!("{:.0} Hz", rate)
+                        } else {
+                            "Measuring…".into()
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Light bar & rumble").clicked() {
+                            self.page = 1;
+                            self.tab = 2
+                        }
+                        let c = self.bank.list[self.current()].rgb;
+                        let (r, response) = ui.allocate_exact_size(vec2(36., 9.), Sense::hover());
+                        ui.painter()
+                            .rect_filled(r, 3., Color32::from_rgb(c[0], c[1], c[2]));
+                        response.on_hover_text("Profile light color");
+                    });
+                });
+                ui.add_space(6.);
+            }
+            1 => {
+                ui.horizontal_wrapped(|ui| {
+                    for (i, name) in [
+                        "Controls",
+                        "Light bar & rumble",
+                        "Gyro & touchpad",
+                        "Macros",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        ui.selectable_value(&mut self.tab, i + 1, *name);
+                    }
+                });
+                ui.separator();
+            }
+            2 => {
+                ui.heading("Auto Profiles");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Scan Steam libraries").clicked() {
+                        self.games = crate::games::steam();
+                        self.notice = format!("Found {} Steam entries", self.games.len());
+                    }
+                    if !self.games.is_empty() {
+                        ui.add_enabled_ui(unlocked, |ui| {
+                            ComboBox::from_id_salt("steam")
+                                .selected_text("Add to selected profile")
+                                .show_ui(ui, |ui| {
+                                    for (name, id) in &self.games {
+                                        if ui.button(name).clicked() {
+                                            let rule =
+                                                &mut self.bank.list[self.bank.index].actions.game;
+                                            if !rule.is_empty() {
+                                                rule.push(',')
+                                            }
+                                            rule.push_str(id);
+                                            ui.close_menu()
+                                        }
+                                    }
+                                });
+                        });
+                    }
+                    if self.helper.is_some() {
+                        if ui.button("Stop KWin focus helper").clicked() {
+                            self.helper = None
+                        }
+                    } else if ui.button("Use KWin focus this session").clicked() {
+                        match crate::games::Helper::run() {
+                            Ok(h) => self.helper = Some(h),
+                            Err(e) => self.notice = e,
+                        }
+                    }
+                });
+                ui.label("Rules accept executable names, paths, steam:AppID or RetroArch core filenames. KWin uses the focused process only.");
+                ui.label("Enter executable names separated by commas. Focused X11 games take priority, then the first running match.");
+                ui.label("Choose a fallback on Controllers. Stop output to edit rules.");
+                ui.add_space(10.);
+                card().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    let mut shift = None;
+                    Grid::new("auto")
+                        .striped(true)
+                        .spacing([24., 8.])
+                        .show(ui, |ui| {
+                            ui.strong("Priority");
+                            ui.strong("Profile");
+                            ui.strong("Game executables");
+                            ui.end_row();
+                            for (i, p) in self.bank.list.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label((i + 1).to_string());
+                                    if ui
+                                        .add_enabled(unlocked && i > 0, Button::new("Move up"))
+                                        .clicked()
+                                    {
+                                        shift = Some(i)
+                                    }
+                                });
+                                ui.label(&p.name);
+                                ui.add_enabled(
+                                    unlocked,
+                                    TextEdit::singleline(&mut p.actions.game)
+                                        .desired_width(370.)
+                                        .hint_text("game.exe, another-game"),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                    if let Some(i) = shift {
+                        self.bank.list.swap(i - 1, i);
+                        if self.bank.index == i {
+                            self.bank.index -= 1
+                        } else if self.bank.index == i - 1 {
+                            self.bank.index += 1
+                        }
+                    }
+                });
+                if unlocked && ui.button("New profile").clicked() {
+                    let mut p = Profile::default();
+                    p.name = format!("Profile {}", self.bank.list.len() + 1);
+                    self.bank.list.push(p);
+                }
+            }
+            3 => {
+                ui.heading("Output Slots");
+                if self.dsu.as_ref().is_some_and(crate::dsu::Stream::stopped) {
+                    self.dsu = None;
+                    self.notice = "DSU stream ended".into()
+                }
+                ui.horizontal(|ui| {
+                    if self.dsu.is_some() {
+                        if ui.button("Stop DSU").clicked() {
+                            self.dsu = None
+                        }
+                    } else if ui
+                        .add_enabled(dev.is_some(), Button::new("Start DSU"))
+                        .clicked()
+                    {
+                        match crate::dsu::Stream::start(dev.unwrap()) {
+                            Ok(s) => self.dsu = Some(s),
+                            Err(e) => self.notice = e.to_string(),
+                        }
+                    }
+                    ui.label("Emulator motion • primary pad • 127.0.0.1:26760");
+                });
+                ui.add_space(8.);
+                card().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    Grid::new("slots").spacing([34., 10.]).show(ui, |ui| {
+                        for s in ["Slot", "Type", "State", "Source", "Profile"] {
+                            ui.strong(s);
+                        }
+                        ui.end_row();
+                        for s in [
+                            "1",
+                            MODES[self.bank.list[idx].output_mode],
+                            if unlocked { "Stopped" } else { "Connected" },
+                            if let Some(d) = dev {
+                                crate::pad::model(d.pid).unwrap_or("Gamepad")
+                            } else {
+                                "None"
+                            },
+                            self.bank.list[idx].name.as_str(),
+                        ] {
+                            ui.label(s);
+                        }
+                        ui.end_row();
+                    });
+                });
+                ui.label("Start and Stop below control slot 1. Additional slots use a snapshot of the chosen profile.");
+                self.more.panel(ui, &self.bank, &mut self.notice);
+                if ui.button("Configure output").clicked() {
+                    self.page = 1;
+                    self.tab = 1
+                }
+            }
+            4 => {
+                ui.heading("Settings");
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            self.tray.as_ref().is_some_and(|t| !t.is_closed()),
+                            Button::new("Hide to tray"),
+                        )
+                        .clicked()
+                    {
+                        ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false))
+                    }
+                    for (name, on) in [
+                        ("Enable login launch", true),
+                        ("Disable login launch", false),
+                    ] {
+                        if ui.button(name).clicked() {
+                            self.notice =
+                                crate::integration::startup(on).unwrap_or_else(|e| e.to_string())
+                        }
+                    }
+                });
+                ui.add_space(8.);
+                card().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.strong("Interface");
+                    ui.checkbox(&mut self.prefs.notify, "Desktop notifications");
+                    ui.checkbox(&mut self.readings, "Show controller readings");
+                    ui.checkbox(
+                        &mut self.preview_enabled,
+                        "Show local preview in profile editor",
+                    );
+                    ui.checkbox(&mut self.prefs.diagram, "Interactive diagram in Profiles");
+                    ui.horizontal(|ui| {
+                        ui.label("Theme");
+                        for (i, t) in ["System", "Light", "Dark"].iter().enumerate() {
+                            ui.selectable_value(&mut self.prefs.theme, i, *t);
+                        }
+                    });
+                    ui.label("Interface preferences are saved automatically.");
+                    ui.separator();
+                    ui.strong("Controller output");
+                    ui.add_enabled(
+                        unlocked,
+                        Checkbox::new(
+                            &mut self.bank.list[idx].grab,
+                            "Exclusive gamepad input for this profile",
+                        ),
+                    );
+                    ui.label("Some games can still read the physical controller through raw HID.");
+                    ui.separator();
+                    ui.strong("Profile storage");
+                    if let Ok(p) = Bank::path() {
+                        ui.monospace(p.display().to_string());
+let backup=p.with_extension("backup.json");
+ui.horizontal_wrapped(|ui|{
+let idle=unlocked&&self.more.active()==0&&self.resume.is_none()&&self.recording.is_none();
+if ui.add_enabled(idle&&!self.blocked,Button::new("Back up all profiles")).on_hover_text("Replace profiles.backup.json with the current bank").clicked(){
+self.notice=self.bank.save(&backup).map(|_|"Backup saved".to_owned()).unwrap_or_else(|e|e.to_string());
+}
+if ui.add_enabled(idle&&self.saved==self.bank&&backup.exists(),Button::new("Preview backup")).clicked(){
+match Bank::load(&backup){
+Ok(b)=>{self.bank=b;self.active=None;self.delete=None;self.pick=None;self.notice=if self.blocked{"Backup loaded. Move the damaged profiles.json aside and restart before restoring.".into()}else{"Backup loaded. Review profiles, then Save all or Revert all.".into()};}
+Err(e)=>self.notice=e.to_string()
+}
+}
+});
+                    }
+                    ui.label("The original PadScope folder keeps previous profiles available.");
+                    self.updates.show(ui);ui.label(concat!(
+                        "DS4Linux   ",
+                        env!("CARGO_PKG_VERSION"),
+                        "   /   Linux x86-64   /   GPL-3.0"
+                    ));
+                });
+            }
+            _ => {
+                ui.horizontal(|ui| {
+                    ui.heading("Log");
+                    if ui.button("Clear").clicked() {
+                        self.log.clear()
+                    }
+                });
+                ui.label("Elapsed time since launch. The latest 200 events stay in memory.");
+                ui.separator();
+                self.log_tools(ui);
+            }
+        }
+    }
+}

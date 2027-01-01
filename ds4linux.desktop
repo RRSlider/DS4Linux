@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DS4Linux
+Comment=Configure gamepad mappings, motion controls and virtual controllers
+Exec=ds4linux
+Icon=ds4linux
+Categories=Utility;
+Terminal=false
+StartupWMClass=ds4linux

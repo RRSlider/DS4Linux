@@ -1,0 +1,507 @@
+use super::*;
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub(super) struct Preferences {
+    pub theme: usize,
+    pub readings: bool,
+    pub preview: bool,
+    pub diagram: bool,
+    pub notify: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme: 0,
+            readings: true,
+            preview: true,
+            diagram: true,
+            notify: false,
+        }
+    }
+}
+impl Preferences {
+    fn path() -> io::Result<PathBuf> {
+        Ok(Bank::path()?.with_file_name("interface.json"))
+    }
+    pub fn load() -> Self {
+        Self::path()
+            .and_then(fs::read)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+    fn store(&self) -> io::Result<()> {
+        let path = Self::path()?;
+        fs::create_dir_all(path.parent().unwrap())?;
+        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        let mut f = fs::File::create_new(&tmp)?;
+        f.write_all(&serde_json::to_vec(self)?)?;
+        f.sync_all()?;
+        fs::rename(tmp, path)
+    }
+}
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if !path.is_absolute() {
+        return Err(io::Error::other(
+            "Enter a full filename including the folder",
+        ));
+    }
+    let mut out = fs::File::create_new(path)?;
+    out.write_all(bytes)?;
+    out.sync_all()
+}
+fn import(path: &Path) -> io::Result<Profile> {
+    if !path.is_absolute() || !path.is_file() || path.metadata()?.len() > 1_000_000 {
+        return Err(io::Error::other("Choose a DS4Linux profile under 1 MB"));
+    }
+    let bank = Bank::load(path)?;
+    if bank.list.len() != 1 || bank.conflict().is_some() {
+        return Err(io::Error::other(
+            "Expected a single conflict-free DS4Linux profile",
+        ));
+    }
+    Ok(bank.list.into_iter().next().unwrap())
+}
+impl Controls {
+    pub fn paint_theme(&mut self, ctx: &Context) {
+        let dark = match self.prefs.theme {
+            1 => false,
+            2 => true,
+            _ => ctx.system_theme() == Some(Theme::Dark),
+        };
+        crate::DARK.set(dark);
+        if self.last_dark != Some(dark) {
+            self.last_dark = Some(dark);
+            let mut v = if dark {
+                Visuals::dark()
+            } else {
+                Visuals::light()
+            };
+            v.override_text_color = Some(crate::ink());
+            v.selection.bg_fill = if dark {
+                Color32::from_rgb(39, 74, 108)
+            } else {
+                Color32::from_rgb(202, 227, 253)
+            };
+            v.selection.stroke.color = crate::blue();
+            v.widgets.inactive.weak_bg_fill = if dark {
+                Color32::from_rgb(47, 60, 78)
+            } else {
+                Color32::from_rgb(231, 237, 244)
+            };
+            ctx.set_visuals(v)
+        }
+        self.prefs.readings = self.readings;
+        self.prefs.preview = self.preview_enabled;
+        if self.prefs != self.last_prefs {
+            if let Err(e) = self.prefs.store() {
+                self.notice = e.to_string()
+            }
+            self.last_prefs = self.prefs.clone()
+        }
+    }
+    pub(super) fn manage(&mut self, ui: &mut Ui) {
+        let bank = &mut self.bank;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(bank.list.len() > 1, Button::new("Delete profile"))
+                .clicked()
+            {
+                self.delete = Some(bank.index)
+            }
+            ui.collapsing("Import / export", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut self.filename)
+                            .desired_width(355.)
+                            .hint_text("Absolute file path ending in .json"),
+                    );
+                    let path = Path::new(&self.filename);
+                    if ui.button("Export").clicked() {
+                        let b = Bank {
+                            index: 0,
+                            list: vec![bank.list[bank.index].clone()],
+                        };
+                        self.notice = match write_new(path, &serde_json::to_vec_pretty(&b).unwrap())
+                        {
+                            Ok(()) => "Exported profile".into(),
+                            Err(e) => e.to_string(),
+                        }
+                    }
+                    if ui.button("Import").clicked() {
+                        match import(path) {
+                            Ok(mut p) => {
+                                p.actions.game.clear();
+                                bank.index = bank.list.len();
+                                bank.list.push(p);
+                                self.notice =
+                                    "Imported. Review controls before starting. Game rules cleared."
+                                        .into()
+                            }
+                            Err(e) => self.notice = e.to_string(),
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(i) = self.delete {
+            if i >= bank.list.len() {
+                self.delete = None;
+                return;
+            }
+            Modal::new(Id::new("delete")).show(ui.ctx(), |ui| {
+                ui.label(format!("Delete {}?", bank.list[i].name));
+                ui.horizontal(|ui| {
+                    if ui.button("Delete").clicked() {
+                        bank.list.remove(i);
+                        bank.index = i.min(bank.list.len() - 1);
+                        self.delete = None
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.delete = None
+                    }
+                });
+            });
+        }
+    }
+    pub(super) fn diagram(&mut self, ui: &mut Ui) {
+        if !self.prefs.diagram {
+            return;
+        }
+        let f = self.latest;
+        let (area, paint) = ui.allocate_painter(vec2(ui.available_width(), 342.), Sense::hover());
+        let at = |x: f32, y: f32| area.rect.center() + vec2(x, y + 10.);
+        let back = crate::line();
+        let edge = crate::card_color();
+        paint.rect_filled(
+            Rect::from_center_size(at(0., -47.), vec2(310., 176.)),
+            25.,
+            back,
+        );
+        for s in [-1., 1.] {
+            let poly = |points: &[(f32, f32)], color| {
+                paint.add(Shape::convex_polygon(
+                    {
+                        let mut v: Vec<_> = points.iter().map(|&(x, y)| at(s * x, y)).collect();
+                        if s < 0. {
+                            v.reverse()
+                        }
+                        v
+                    },
+                    color,
+                    Stroke::NONE,
+                ));
+            };
+            poly(
+                &[
+                    (84., -104.),
+                    (120., -134.),
+                    (174., -134.),
+                    (188., -121.),
+                    (201., -95.),
+                    (217., -45.),
+                    (233., 10.),
+                    (241., 53.),
+                    (243., 86.),
+                    (241., 111.),
+                    (237., 126.),
+                    (230., 138.),
+                    (219., 147.),
+                    (205., 151.),
+                    (191., 151.),
+                    (177., 147.),
+                    (165., 138.),
+                    (153., 122.),
+                    (143., 102.),
+                    (119., 41.),
+                    (84., -56.),
+                ],
+                back,
+            );
+            poly(
+                &[
+                    (243., 78.),
+                    (241., 111.),
+                    (237., 126.),
+                    (230., 138.),
+                    (219., 147.),
+                    (205., 151.),
+                    (191., 151.),
+                    (177., 147.),
+                    (165., 138.),
+                    (153., 122.),
+                    (143., 102.),
+                ],
+                Color32::from_black_alpha(38),
+            );
+            paint.circle_filled(at(s * 74., 6.), 46., back);
+            paint.circle_stroke(at(s * 74., 6.), 36., Stroke::new(2_f32, edge));
+            paint.circle_stroke(at(s * 147., -60.), 56., Stroke::new(2_f32, edge));
+            paint.text(
+                at(s * 96., -125.),
+                Align2::CENTER_CENTER,
+                if s < 0. { "SHARE" } else { "OPTIONS" },
+                FontId::proportional(9.),
+                crate::ink(),
+            );
+        }
+        for row in 0..3 {
+            for col in -2..=2 {
+                paint.circle_filled(at(col as f32 * 6., -34. + row as f32 * 5.), 1.7, edge);
+            }
+        }
+        let nodes = PAD_NODES;
+        let mut pick = None;
+        for (i, (x, y, name)) in nodes.iter().enumerate() {
+            let center = at(*x as f32, *y as f32);
+            let size = pad_size(i);
+            let rect = Rect::from_center_size(center, size);
+            let r = ui.interact(rect, ui.id().with(("pad", i)), Sense::click());
+            let held = if i < 14 {
+                f.buttons & (1 << i) != 0
+            } else {
+                let n = (i - 14) * 2;
+                [n, (n + 1) % 8, (n + 7) % 8]
+                    .iter()
+                    .any(|j| f.buttons & (1 << (14 + j)) != 0)
+            };
+            let tint = if held {
+                crate::mint()
+            } else if r.hovered() || self.pick == Some(i) {
+                crate::blue()
+            } else {
+                crate::card_color()
+            };
+            paint.rect_filled(
+                rect,
+                if i >= 13 || (4..=7).contains(&i) {
+                    6.
+                } else {
+                    30.
+                },
+                tint,
+            );
+            let fg = if tint == crate::card_color() {
+                crate::ink()
+            } else {
+                crate::bg()
+            };
+            if i >= 14 {
+                let v = [Vec2::UP, Vec2::RIGHT, Vec2::DOWN, Vec2::LEFT][i - 14];
+                let ortho = vec2(-v.y, v.x);
+                paint.add(Shape::convex_polygon(
+                    vec![
+                        center + v * 6.,
+                        center - v * 4. + ortho * 6.,
+                        center - v * 4. - ortho * 6.,
+                    ],
+                    fg,
+                    Stroke::NONE,
+                ));
+            }
+            if i < 4 {
+                let color = if tint != edge {
+                    fg
+                } else {
+                    crate::shade(
+                        [[172, 38, 112], [26, 92, 179], [194, 44, 48], [0, 115, 86]][i],
+                        [
+                            [249, 136, 196],
+                            [121, 187, 255],
+                            [255, 130, 131],
+                            [75, 224, 183],
+                        ][i],
+                    )
+                };
+                let pen = Stroke::new(2_f32, color);
+                let pos = |x, y| center + vec2(x, y);
+                match i {
+                    0 => {
+                        paint.rect_stroke(rect.shrink(8.5), 1., pen, StrokeKind::Middle);
+                    }
+                    1 => {
+                        for d in [-7., 7.] {
+                            paint.line_segment([pos(-7., d), pos(7., -d)], pen);
+                        }
+                    }
+                    2 => {
+                        paint.circle_stroke(center, 8., pen);
+                    }
+                    _ => {
+                        paint.add(Shape::closed_line(
+                            vec![pos(0., -8.), pos(9., 7.), pos(-9., 7.)],
+                            pen,
+                        ));
+                    }
+                }
+            }
+            if i == 13 {
+                paint.line_segment(
+                    [center + vec2(-57., -36.), center + vec2(57., -36.)],
+                    Stroke::new(2_f32, crate::blue()),
+                );
+            }
+            paint.text(
+                center,
+                Align2::CENTER_CENTER,
+                if i == 10 || i == 11 { "" } else { *name },
+                FontId::proportional(12.),
+                fg,
+            );
+            if i == 10 || i == 11 {
+                let n = (i - 10) * 2;
+                paint.circle_filled(
+                    center
+                        + vec2(
+                            (f.axis[n] as f32 - 128.) / 6.,
+                            (f.axis[n + 1] as f32 - 128.) / 6.,
+                        ),
+                    3.,
+                    crate::blue(),
+                );
+            }
+            if i == 13 {
+                for (x, y) in f.touch.into_iter().flatten() {
+                    paint.circle_filled(
+                        rect.min
+                            + vec2(
+                                x as f32 / 1920. * rect.width(),
+                                y as f32 / 942. * rect.height(),
+                            ),
+                        4.,
+                        crate::mint(),
+                    );
+                }
+            }
+            if r.clicked() {
+                pick = Some(i)
+            }
+            r.on_hover_text(format!(
+                "{} to {}",
+                SRC[i],
+                DEST[self.bank.list[self.current()].map[i]]
+            ));
+        }
+        if let Some(i) = pick {
+            self.pick = Some(i)
+        }
+        if let Some(i) = self.pick {
+            let idx = self.current();
+            let dest = &mut self.bank.list[idx].map[i];
+            ui.horizontal(|ui| {
+                ui.label(SRC[i]);
+                ui.add_enabled_ui(self.worker.is_none(), |ui| {
+                    ComboBox::from_id_salt("quick")
+                        .selected_text(DEST[*dest])
+                        .show_ui(ui, |ui| {
+                            for (j, k) in DEST.iter().enumerate() {
+                                ui.selectable_value(dest, j, *k);
+                            }
+                        });
+                });
+                if ui.button("Done").clicked() {
+                    self.pick = None
+                }
+            });
+        }
+    }
+    pub(super) fn log_tools(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Filter");
+            ui.text_edit_singleline(&mut self.filter);
+            if ui.button("Export visible log").clicked() {
+                let path = Bank::path().map(|p| {
+                    p.with_file_name(format!(
+                        "session-{}.txt",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs()
+                    ))
+                });
+                self.notice = match path.and_then(|p| {
+                    fs::create_dir_all(p.parent().unwrap())?;
+                    write_new(&p, self.visible().join("\n").as_bytes())?;
+                    Ok(p)
+                }) {
+                    Ok(p) => p.display().to_string(),
+                    Err(e) => e.to_string(),
+                }
+            }
+        });
+        for line in self.visible() {
+            ui.monospace(line);
+        }
+    }
+    fn visible(&self) -> Vec<&str> {
+        let q = self.filter.to_lowercase();
+        self.log
+            .iter()
+            .filter(|l| l.to_lowercase().contains(&q))
+            .map(String::as_str)
+            .collect()
+    }
+}
+#[test]
+fn roundtrip() {
+    let path = std::env::temp_dir().join(format!("ds4linux-export-{}.json", std::process::id()));
+    let b = Bank {
+        list: vec![Profile::default()],
+        index: 0,
+    };
+    write_new(&path, &serde_json::to_vec(&b).unwrap()).unwrap();
+    assert_eq!(import(&path).unwrap(), b.list[0]);
+    assert!(write_new(&path, b"").is_err());
+    fs::remove_file(path).unwrap();
+}
+const PAD_NODES: [(i32, i32, &str); 18] = [
+    (113, -60, ""),
+    (147, -26, ""),
+    (181, -60, ""),
+    (147, -94, ""),
+    (-147, -135, "L1"),
+    (147, -135, "R1"),
+    (-147, -160, "L2"),
+    (147, -160, "R2"),
+    (-96, -103, ""),
+    (96, -103, ""),
+    (-74, 6, "L3"),
+    (74, 6, "R3"),
+    (0, 11, "PS"),
+    (0, -89, "Touchpad"),
+    (-147, -89, ""),
+    (-118, -60, ""),
+    (-147, -31, ""),
+    (-176, -60, ""),
+];
+fn pad_size(i: usize) -> Vec2 {
+    match i {
+        13 => vec2(152., 86.),
+        8 | 9 => vec2(18., 27.),
+        10 | 11 => Vec2::splat(56.),
+        4..=7 => vec2(54., 21.),
+        14.. => Vec2::splat(26.),
+        _ => Vec2::splat(31.),
+    }
+}
+#[test]
+fn diagram_hits() {
+    for (i, &(x, y, _)) in PAD_NODES.iter().enumerate() {
+        let rect = Rect::from_center_size(pos2(x as f32, y as f32), pad_size(i));
+        assert!(rect.top() >= -181. && rect.bottom() <= 161.);
+        for (j, &(a, b, _)) in PAD_NODES.iter().enumerate().take(i) {
+            assert!(
+                !rect.intersects(Rect::from_center_size(
+                    pos2(a as f32, b as f32),
+                    pad_size(j)
+                )),
+                "{i} overlaps {j}"
+            );
+        }
+    }
+}

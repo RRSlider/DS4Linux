@@ -1,0 +1,888 @@
+use crate::{
+    bridge::{Profile, DEST, SRC},
+    pad::Frame,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    fs,
+    time::{Duration, Instant},
+};
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Step {
+    #[serde(default)]
+    pub chord: Vec<usize>,
+    pub key: usize,
+    pub ms: u64,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Sequence {
+    pub source: usize,
+    #[serde(default)]
+    pub mode: u8,
+    pub steps: Vec<Step>,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Actions {
+    #[serde(default)]
+    pub motion: crate::motion::Motion,
+    pub game: String,
+    pub gyro: bool,
+    #[serde(default)]
+    pub pointer: usize,
+    pub gate: usize,
+    pub speed: u16,
+    pub threshold: u16,
+    pub invert: bool,
+    pub bias: [i16; 2],
+    pub touch: [usize; 6],
+    pub sequences: Vec<Sequence>,
+}
+impl Default for Actions {
+    fn default() -> Self {
+        Self {
+            game: String::new(),
+            motion: Default::default(),
+            gyro: false,
+            pointer: 0,
+            gate: 6,
+            speed: 100,
+            threshold: 24,
+            invert: false,
+            bias: [0; 2],
+            touch: [17; 6],
+            sequences: vec![],
+        }
+    }
+}
+impl Actions {
+    pub fn valid(&self) -> bool {
+        self.motion.valid()
+            && self.pointer <= 3
+            && self.gate <= 14
+            && self.threshold <= 500
+            && self.speed <= 400
+            && self.touch.iter().all(|&v| v < DEST.len())
+            && self.sequences.len() <= 16
+            && self.sequences.iter().all(|s| {
+                s.mode <= 3
+                    && s.source < 14
+                    && s.steps.len() <= 32
+                    && s.steps.iter().all(|k| {
+                        k.chord.len() < 18
+                            && k.chord.iter().all(|v| *v < DEST.len())
+                            && k.key < DEST.len()
+                            && (20..=3000).contains(&k.ms)
+                    })
+            })
+    }
+}
+pub fn running() -> HashSet<String> {
+    let mut names = HashSet::new();
+    if let Ok(dirs) = fs::read_dir("/proc") {
+        for d in dirs
+            .flatten()
+            .filter(|d| d.file_name().to_string_lossy().parse::<u32>().is_ok())
+        {
+            crate::games::process(&d.path(), &mut names);
+        }
+    }
+    names
+}
+pub fn choose(list: &[Profile], names: &HashSet<String>, fallback: usize) -> usize {
+    list.iter()
+        .position(|p| {
+            p.actions
+                .game
+                .split(',')
+                .map(str::trim)
+                .any(|s| !s.is_empty() && names.contains(&s.to_lowercase()))
+        })
+        .unwrap_or(fallback)
+}
+fn press(o: &mut [i32; 19], keys: &mut u64, key: usize) {
+    match key {
+        0..=10 => o[key] = 1,
+        11 => o[18] = -1,
+        12 => o[17] = 1,
+        13 => o[18] = 1,
+        14 => o[17] = -1,
+        15 | 16 => o[key] = 255,
+        18.. => *keys |= 1 << (key - 18),
+        _ => {}
+    }
+}
+#[derive(Default)]
+pub struct Engine {
+    latched: bool,
+    flick: crate::motion::Flick,
+    last_axis: [i32; 4],
+    guard: [Option<(Instant, i32)>; 4],
+    pub keys: u64,
+    pub delta: [i32; 2],
+    fraction: [f32; 2],
+    touch_prev: Option<(u16, u16)>,
+    last: Option<u32>,
+    playing: Vec<(usize, Instant)>,
+    cancelled: bool,
+    excursion: i32,
+    finger: Option<((i32, i32), (i32, i32), Instant)>,
+    pulse: Option<(usize, Instant)>,
+    smooth: [f32; 2],
+    time: Option<Instant>,
+}
+impl Engine {
+    pub fn process(&mut self, p: &Profile, f: Frame, now: Instant) -> [i32; 19] {
+        let a = &p.actions;
+        let old = self.last.replace(f.buttons).unwrap_or(f.buttons);
+        let rising = f.buttons & !old;
+        let falling = old & !f.buttons;
+        if a.gate < 14 && rising & (1 << a.gate) != 0 {
+            self.latched = !self.latched
+        }
+        let mut input = f;
+        for (i, s) in a.sequences.iter().enumerate() {
+            if s.steps.is_empty() {
+                continue;
+            }
+            input.buttons &= !(1 << s.source);
+            if matches!(s.source, 6 | 7) {
+                input.trigger[s.source - 6] = 0
+            }
+            if (if s.mode == 3 { falling } else { rising }) & (1 << s.source) != 0 {
+                let playing = self.playing.iter().any(|(j, _)| *j == i);
+                self.playing.retain(|(j, _)| *j != i);
+                if playing && s.mode == 2 {
+                    continue;
+                }
+                self.playing.push((i, now));
+            }
+        }
+        let (mut o, mut keys) = p.mapped(input);
+        for j in 0..4 {
+            let i = j / 2 ^ (p.swap as usize);
+            let val = o[11 + j];
+            let ms = p.tuning.snap[i];
+            if ms > 0 {
+                if self.last_axis[j].abs() > 20000 && val.abs() < 6000 {
+                    self.guard[j] = Some((
+                        now + Duration::from_millis(ms as u64),
+                        self.last_axis[j].signum(),
+                    ));
+                }
+                if let Some((until, dir)) = self.guard[j] {
+                    if now >= until || val.abs() > 14500 {
+                        self.guard[j] = None
+                    } else if val.signum() == -dir {
+                        o[11 + j] = 0;
+                    }
+                }
+            }
+            self.last_axis[j] = val;
+        }
+        self.delta = [0; 2];
+        self.playing.retain(|&(i, start)| {
+            let mut elapsed = now.duration_since(start).as_millis() as u64;
+            let seq = &a.sequences[i];
+            if seq.mode == 1 && f.buttons & (1 << seq.source) == 0 {
+                return false;
+            }
+            if matches!(seq.mode, 1 | 2) {
+                elapsed %= seq.steps.iter().map(|s| s.ms).sum::<u64>().max(1);
+            }
+            for k in &seq.steps {
+                if elapsed < k.ms {
+                    press(&mut o, &mut keys, k.key);
+                    for &key in &k.chord {
+                        press(&mut o, &mut keys, key);
+                    }
+                    return true;
+                }
+                elapsed -= k.ms;
+            }
+            false
+        });
+        let dt = self.time.replace(now).map_or(0.004, |t| {
+            now.duration_since(t).as_secs_f32().clamp(0.001, 0.05)
+        });
+        self.fraction[0] += self.flick.update(&a.motion, f, &mut o, dt);
+        if !f.basic
+            && a.gyro
+            && (a.gate == 14
+                || if a.motion.toggle {
+                    self.latched
+                } else {
+                    f.buttons & (1 << a.gate) != 0
+                })
+        {
+            for i in 0..2 {
+                let raw = if i == 0 && a.motion.roll {
+                    f.motion[2] as f32
+                } else {
+                    f.motion[1 - i] as f32 - a.bias[i] as f32
+                };
+                let value =
+                    raw.signum() * (raw.abs() - a.threshold as f32).max(0.) * a.speed as f32 * 0.13;
+                let value = if i == 1 {
+                    value * a.motion.pitch as f32 / 100.
+                } else {
+                    value
+                };
+                let alpha = if a.motion.smoothing == 0 {
+                    1.
+                } else {
+                    1. - (-dt * 1000. / a.motion.smoothing as f32).exp()
+                };
+                self.smooth[i] += (value - self.smooth[i]) * alpha;
+                let sign = if i == 1 && a.invert { 1 } else { -1 };
+                if a.pointer == 1 {
+                    self.fraction[i] += sign as f32 * self.smooth[i] * dt * 0.055;
+                } else {
+                    o[13 + i] =
+                        (o[13 + i] + sign * self.smooth[i].round() as i32).clamp(-32767, 32767);
+                }
+            }
+        } else {
+            self.smooth = [0.; 2]
+        }
+        if self.finger.is_none() {
+            self.excursion = 0;
+        }
+        if f.touch[1].is_some() {
+            self.cancelled = true;
+        }
+        if self.cancelled {
+            if f.touch == [None, None] {
+                self.cancelled = false
+            }
+            self.finger = None
+        } else if let Some((x, y)) = f.touch[0] {
+            let point = (x as i32, y as i32);
+            let prev = self.finger.get_or_insert((point, point, now));
+            let (start_x, start_y) = prev.0;
+            self.excursion = self
+                .excursion
+                .max((point.0 - start_x).abs())
+                .max((point.1 - start_y).abs());
+            prev.1 = point;
+        } else if let Some(((x, y), (xx, yy), start)) = self.finger.take() {
+            let (dx, dy) = (xx - x, yy - y);
+            let age = now.duration_since(start).as_millis();
+            let key = if age <= 280 && self.excursion < 90 {
+                Some(if x < 960 { 0 } else { 1 })
+            } else if age <= 650 && (dx.abs() >= 310 || dy.abs() >= 200) {
+                Some(if dx.abs() > dy.abs() {
+                    if dx > 0 {
+                        3
+                    } else {
+                        5
+                    }
+                } else if dy > 0 {
+                    4
+                } else {
+                    2
+                })
+            } else {
+                None
+            };
+            if let Some(i) = key.filter(|_| a.pointer != 3) {
+                let key = if i < 2 && a.motion.regions {
+                    a.motion.region(x, y)
+                } else {
+                    a.touch[i]
+                };
+                self.pulse = Some((key, now + Duration::from_millis(90)))
+            }
+        }
+        if let Some((key, until)) = self.pulse {
+            if now < until {
+                press(&mut o, &mut keys, key)
+            } else {
+                self.pulse = None
+            }
+        }
+        if a.pointer == 2 {
+            for i in 0..2 {
+                self.fraction[i] += o[13 + i] as f32 * dt * 0.04;
+                o[13 + i] = 0
+            }
+        }
+        if a.pointer == 3 && f.touch[1].is_none() {
+            if let (Some((x, y)), Some((u, v))) = (f.touch[0], self.touch_prev) {
+                self.fraction[0] += (x as f32 - u as f32) * 0.6;
+                self.fraction[1] += (y as f32 - v as f32) * 0.6;
+            }
+            self.touch_prev = f.touch[0];
+        } else {
+            self.touch_prev = None
+        }
+        for i in 0..2 {
+            self.delta[i] = (self.fraction[i] as i32).clamp(-150, 150);
+            self.fraction[i] = if a.motion.flick {
+                self.fraction[i] - self.delta[i] as f32
+            } else {
+                self.fraction[i].fract()
+            };
+        }
+        self.keys = keys;
+        o
+    }
+}
+pub fn editor(
+    ui: &mut eframe::egui::Ui,
+    a: &mut Actions,
+    calibration: Option<[i16; 2]>,
+    macros: bool,
+) {
+    use eframe::egui::*;
+    if !macros {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Mouse source");
+            for (i, t) in ["Off", "Gyro", "Right stick", "Touchpad"]
+                .iter()
+                .enumerate()
+            {
+                ui.selectable_value(&mut a.pointer, i, *t);
+            }
+        });
+        ui.checkbox(&mut a.gyro, "Enable gyro aim");
+        a.motion.edit(ui);
+        ui.label("Gyro aims the right stick unless Gyro is selected as the mouse source.");
+        ui.horizontal(|ui| {
+            ui.label("Activate");
+            ComboBox::from_id_salt("gate")
+                .selected_text(if a.gate == 14 { "Always" } else { SRC[a.gate] })
+                .show_ui(ui, |ui| {
+                    for i in 0..15 {
+                        ui.selectable_value(
+                            &mut a.gate,
+                            i,
+                            if i == 14 { "Always" } else { SRC[i] },
+                        );
+                    }
+                });
+            ui.checkbox(&mut a.invert, "Invert pitch");
+        });
+        ui.add(
+            Slider::new(&mut a.speed, 0..=400)
+                .text("Sensitivity")
+                .suffix("%"),
+        );
+        ui.add(Slider::new(&mut a.threshold, 0..=500).text("Noise threshold"));
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(calibration.is_some(), Button::new("Use stationary sample"))
+                .clicked()
+            {
+                a.bias = calibration.unwrap()
+            }
+            if ui.button("Reset bias").clicked() {
+                a.bias = [0; 2]
+            }
+            ui.label(format!("Yaw {}    Pitch {}", a.bias[0], a.bias[1]));
+        });
+        ui.label("Leave the pad still for one second before sampling. Save all to keep the bias.");
+        ui.separator();
+        ui.strong("Touchpad gestures");
+        Grid::new("gestures").show(ui, |ui| {
+            for (i, s) in [
+                "Left tap",
+                "Right tap",
+                "Swipe up",
+                "Swipe right",
+                "Swipe down",
+                "Swipe left",
+            ]
+            .iter()
+            .enumerate()
+            {
+                ui.label(*s);
+                target(ui, ("touch", i), &mut a.touch[i]);
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.label("Touch gestures send a 90 ms button press. Linux mouse handling is separate.");
+    } else {
+        ui.strong("Button sequences");
+        ui.label(
+            "A sequence replaces its trigger. Hold repeats until release. Toggle repeats until the next press. Off adds a pause.",
+        );
+        let mut remove = None;
+        for (i, seq) in a.sequences.iter_mut().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("On press");
+                    ComboBox::from_id_salt("source")
+                        .selected_text(SRC[seq.source])
+                        .show_ui(ui, |ui| {
+                            for j in 0..14 {
+                                ui.selectable_value(&mut seq.source, j, SRC[j]);
+                            }
+                        });
+                    for (i, m) in ["Once", "Hold", "Toggle", "On release"].iter().enumerate() {
+                        ui.selectable_value(&mut seq.mode, i as u8, *m);
+                    }
+                    if ui.button("Remove sequence").clicked() {
+                        remove = Some(i)
+                    }
+                });
+                let mut drop_step = None;
+                for (j, k) in seq.steps.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{:02}", j + 1));
+                        target(ui, ("step", j), &mut k.key);
+                        if k.chord.len() < 17 && ui.button("+ key").clicked() {
+                            k.chord.push(17)
+                        }
+                        ui.add(DragValue::new(&mut k.ms).range(20..=3000).suffix(" ms"));
+                        if ui.button("Remove").clicked() {
+                            drop_step = Some(j)
+                        }
+                    });
+                }
+                for (j, k) in seq.steps.iter_mut().enumerate() {
+                    if !k.chord.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("With step {}", j + 1));
+                            for (n, v) in k.chord.iter_mut().enumerate() {
+                                target(ui, ("chord", j, n), v)
+                            }
+                            if ui.button("Remove last").clicked() {
+                                k.chord.pop();
+                            }
+                        });
+                    }
+                }
+                if let Some(j) = drop_step {
+                    seq.steps.remove(j);
+                }
+                if ui
+                    .add_enabled(seq.steps.len() < 32, Button::new("Add step"))
+                    .clicked()
+                {
+                    seq.steps.push(Step {
+                        chord: vec![],
+                        key: 17,
+                        ms: 100,
+                    })
+                }
+            });
+        }
+        if let Some(i) = remove {
+            a.sequences.remove(i);
+        }
+        ui.separator();
+        if ui
+            .add_enabled(a.sequences.len() < 16, Button::new("New sequence"))
+            .clicked()
+        {
+            a.sequences.push(Sequence {
+                mode: 0,
+                source: 13,
+                steps: vec![
+                    Step {
+                        chord: vec![],
+                        key: 0,
+                        ms: 100,
+                    },
+                    Step {
+                        chord: vec![],
+                        key: 17,
+                        ms: 80,
+                    },
+                    Step {
+                        chord: vec![],
+                        key: 1,
+                        ms: 100,
+                    },
+                ],
+            });
+        }
+    }
+    fn target(ui: &mut Ui, id: impl std::hash::Hash, key: &mut usize) {
+        ComboBox::from_id_salt(id)
+            .selected_text(DEST[*key])
+            .show_ui(ui, |ui| {
+                for (i, n) in DEST.iter().enumerate() {
+                    ui.selectable_value(key, i, *n);
+                }
+            });
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn idle() -> Frame {
+        Frame {
+            axis: [128; 4],
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn combo_timing_and_release() {
+        let mut p = Profile::default();
+        p.actions.sequences.push(Sequence {
+            mode: 0,
+            source: 1,
+            steps: vec![
+                Step {
+                    chord: vec![],
+                    key: 1,
+                    ms: 50,
+                },
+                Step {
+                    chord: vec![],
+                    key: 17,
+                    ms: 40,
+                },
+                Step {
+                    chord: vec![],
+                    key: 2,
+                    ms: 80,
+                },
+            ],
+        });
+        let mut e = Engine::default();
+        let t = Instant::now();
+        let mut f = idle();
+        e.process(&p, f, t);
+        f.buttons = 2;
+        for (ms, expected) in [
+            (0, [0, 1, 0]),
+            (49, [0, 1, 0]),
+            (50, [0, 0, 0]),
+            (90, [0, 0, 1]),
+            (170, [0, 0, 0]),
+            (300, [0, 0, 0]),
+        ] {
+            assert_eq!(
+                &e.process(&p, f, t + Duration::from_millis(ms))[..3],
+                &expected
+            )
+        }
+    }
+    #[test]
+    fn motion_gate_bias_and_inversion() {
+        let mut p = Profile::default();
+        p.actions.gyro = true;
+        p.actions.bias = [5, 12];
+        let mut f = idle();
+        f.motion[1] = 900;
+        f.motion[0] = 400;
+        let t = Instant::now();
+        let mut e = Engine::default();
+        assert_eq!(e.process(&p, f, t)[13], 0);
+        f.buttons = 64;
+        let o = e.process(&p, f, t);
+        assert!(o[13] < 0 && o[14] < 0);
+        p.actions.invert = true;
+        assert!(e.process(&p, f, t)[14] > 0);
+        f.motion[0] = 12;
+        f.motion[1] = 5;
+        assert_eq!(Engine::default().process(&p, f, t)[13], 0)
+    }
+    #[test]
+    fn gestures() {
+        let mut p = Profile::default();
+        p.actions.touch = [0, 1, 2, 3, 4, 5];
+        for (i, (x, y, xx, yy)) in [
+            (100, 100, 110, 95),
+            (1200, 400, 1210, 410),
+            (400, 800, 400, 100),
+            (200, 50, 590, 50),
+            (300, 80, 300, 780),
+            (900, 500, 200, 500),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut e = Engine::default();
+            let t = Instant::now();
+            let mut f = idle();
+            f.touch[0] = Some((x, y));
+            e.process(&p, f, t);
+            f.touch[0] = Some((xx, yy));
+            e.process(&p, f, t + Duration::from_millis(60));
+            assert_eq!(e.process(&p, idle(), t + Duration::from_millis(70))[i], 1);
+            assert_eq!(e.process(&p, idle(), t + Duration::from_millis(161))[i], 0);
+        }
+    }
+    #[test]
+    fn game_lifecycle() {
+        let mut list = vec![Profile::default(); 3];
+        list[1].actions.game = "Word.exe, GAME.EXE".into();
+        list[2].actions.game = "game.exe".into();
+        assert_eq!(choose(&list, &HashSet::from(["game.exe".into()]), 0), 1);
+        assert_eq!(choose(&list, &HashSet::from(["mygame.exe".into()]), 0), 0);
+        let name = std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_lowercase();
+        assert!(running().contains(&name));
+    }
+    #[test]
+    fn migrate() {
+        let mut data = serde_json::to_value(Profile::default()).unwrap();
+        data.as_object_mut().unwrap().remove("actions");
+        let old: Profile = serde_json::from_value(data).unwrap();
+        assert_eq!(old, Profile::default())
+    }
+}
+#[test]
+fn audit_p0() {
+    use crate::bridge::Bank;
+    let mut p = Profile::default();
+    p.actions.touch[0] = 0;
+    let t = Instant::now();
+    let mut e = Engine::default();
+    let mut f = Frame {
+        axis: [128; 4],
+        ..Default::default()
+    };
+    for x in [
+        Some(100),
+        Some(920),
+        Some(230),
+        Some(190),
+        Some(140),
+        Some(100),
+        None,
+    ] {
+        f.touch[0] = x.map(|v| (v, 300));
+        assert_eq!(e.process(&p, f, t)[0], 0);
+    }
+    let mut b = [0u8; 10];
+    b[0] = 1;
+    b[1..5].fill(128);
+    b[5] = 8;
+    let f = Frame::parse(&b).unwrap();
+    assert!(f.basic);
+    p.actions.gyro = true;
+    p.actions.gate = 14;
+    p.actions.threshold = 0;
+    p.actions.bias = [40, 40];
+    assert_eq!(&e.process(&p, f, t)[13..15], &[0, 0]);
+    p.actions.game = "game.exe".into();
+    let mut b = Bank {
+        index: 0,
+        list: vec![p.clone(), p],
+    };
+    assert!(b.conflict().is_some());
+    b.list[1].actions.game.clear();
+    assert!(b.conflict().is_none());
+    b.list[1].actions.sequences = vec![
+        Sequence {
+            mode: 0,
+            source: 1,
+            steps: vec![Step {
+                chord: vec![],
+                key: 0,
+                ms: 50
+            }]
+        };
+        2
+    ];
+    assert!(b.conflict().is_some());
+}
+
+pub fn match_running(list: &[Profile], fallback: usize) -> usize {
+    if let Some(f) = crate::games::focus() {
+        return choose(list, &f, fallback);
+    }
+    let names = running();
+    let matches: Vec<_> = list
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            p.actions
+                .game
+                .split(',')
+                .any(|g| names.contains(&g.trim().to_lowercase()))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if matches.len() > 1 {
+        if let Some(focus) = focused_x11() {
+            for &i in &matches {
+                if list[i]
+                    .actions
+                    .game
+                    .split(',')
+                    .any(|g| focus.contains(&g.trim().to_lowercase()))
+                {
+                    return i;
+                }
+            }
+        }
+    }
+    choose(list, &names, fallback)
+}
+fn focused_x11() -> Option<HashSet<String>> {
+    let read = |args: &[&str]| {
+        String::from_utf8(
+            std::process::Command::new("/usr/bin/xprop")
+                .args(args)
+                .output()
+                .ok()?
+                .stdout,
+        )
+        .ok()
+    };
+    let window = read(&["-root", "_NET_ACTIVE_WINDOW"])?;
+    let id = window.split_whitespace().last()?;
+    if !id.starts_with("0x") || id == "0x0" {
+        return None;
+    }
+    let value = read(&["-id", id, "_NET_WM_PID"])?;
+    let pid = value.split_whitespace().last()?.parse::<u32>().ok()?;
+    let dir = std::path::PathBuf::from(format!("/proc/{pid}"));
+    let mut result = HashSet::new();
+    result.insert(
+        fs::read_to_string(dir.join("comm"))
+            .ok()?
+            .trim()
+            .to_lowercase(),
+    );
+    if let Ok(exe) = fs::read_link(dir.join("exe")) {
+        result.insert(exe.file_name()?.to_string_lossy().to_lowercase());
+    }
+    Some(result)
+}
+
+#[derive(Default)]
+pub struct Recorder {
+    pending: Option<(Vec<usize>, Instant)>,
+    steps: Vec<Step>,
+}
+impl Recorder {
+    pub fn feed(&mut self, p: &Profile, f: Frame, now: Instant) {
+        let mut next = Vec::new();
+        for i in 0..18 {
+            let down = if i < 14 {
+                f.buttons & (1 << i) != 0
+            } else {
+                let h = (i - 14) * 2;
+                [h, (h + 7) % 8, (h + 1) % 8]
+                    .iter()
+                    .any(|n| f.buttons & (1 << (14 + n)) != 0)
+            };
+            let key = p.map[i];
+            if down && key != 17 && !next.contains(&key) {
+                next.push(key)
+            }
+        }
+        if let Some((old, t)) = &self.pending {
+            if next == *old {
+                return;
+            }
+            if self.steps.len() < 32 {
+                self.steps.push(Step {
+                    key: old.first().copied().unwrap_or(17),
+                    chord: old.iter().copied().skip(1).collect(),
+                    ms: now
+                        .saturating_duration_since(*t)
+                        .as_millis()
+                        .clamp(20, 3000) as u64,
+                })
+            }
+        }
+        if !next.is_empty() || !self.steps.is_empty() {
+            self.pending = Some((next, now))
+        }
+    }
+    pub fn finish(mut self, p: &Profile) -> Option<Sequence> {
+        self.feed(p, Frame::default(), Instant::now());
+        while self.steps.last().is_some_and(|s| s.key == 17) {
+            self.steps.pop();
+        }
+        let source = (0..14)
+            .rev()
+            .find(|s| !p.actions.sequences.iter().any(|seq| seq.source == *s))?;
+        (!self.steps.is_empty()).then_some(Sequence {
+            source,
+            mode: 0,
+            steps: self.steps,
+        })
+    }
+}
+#[test]
+fn advanced() {
+    let mut p = Profile::default();
+    let mut f = Frame {
+        axis: [190, 128, 128, 128],
+        ..Default::default()
+    };
+    let mut e = Engine::default();
+    let t = Instant::now();
+    let x = e.process(&p, f, t)[11];
+    p.curves[0] = 100;
+    p.flip_x[0] = true;
+    let curved = e.process(&p, f, t)[11];
+    assert!(curved < 0 && -curved < x);
+    p.map[1] = 23;
+    f.buttons = 2;
+    e.process(&p, f, t);
+    assert_eq!(e.keys, 32);
+    let mut r = Recorder::default();
+    r.feed(&p, f, t);
+    f.buttons = 0;
+    r.feed(&p, f, t + Duration::from_millis(94));
+    let seq = r.finish(&p).unwrap();
+    assert_eq!(seq.steps[0].ms, 94);
+    assert_eq!(seq.steps[0].key, 23);
+    p.actions.sequences.push(seq);
+    p.actions.sequences[0].mode = 2;
+    e.process(&p, f, t);
+    f.buttons = 1 << 13;
+    e.process(&p, f, t);
+    assert_eq!(e.keys, 32);
+    f.buttons = 0;
+    e.process(&p, f, t + Duration::from_millis(111));
+    assert_eq!(e.keys, 32);
+    f.buttons = 1 << 13;
+    e.process(&p, f, t + Duration::from_millis(120));
+    assert_eq!(e.keys, 0);
+    p.actions.pointer = 1;
+    p.actions.gyro = true;
+    p.actions.gate = 14;
+    f.motion[1] = 1000;
+    e.process(&p, f, t + Duration::from_millis(140));
+    assert!(e.delta[0] < 0);
+}
+#[test]
+fn regression07() {
+    let mut p = Profile::default();
+    p.center = [-3, -8, -6, -7];
+    let mut f = Frame {
+        axis: [125, 133, 122, 121],
+        ..Default::default()
+    };
+    assert!(p.corrected(f, 0)[1] < 0.1);
+    assert_eq!(p.output(f)[12], 0);
+    f.axis[1] = 134;
+    assert!(p.output(f)[12] > 0);
+    for (x, sign) in [(0, -1), (255, 1)] {
+        f.axis = [x, 120, 122, 121];
+        assert!((p.output(f)[11] - sign * 32767).abs() < 3);
+    }
+    let mut r = Recorder::default();
+    let t = Instant::now();
+    f.buttons = (1 << 14) | 2;
+    r.feed(&p, f, t);
+    f.buttons = 0;
+    r.feed(&p, f, t + Duration::from_millis(50));
+    let seq = r.finish(&p).unwrap();
+    assert_eq!(seq.steps[0].chord, vec![11]);
+    let mut e = Engine::default();
+    p.actions.pointer = 3;
+    p.actions.touch[3] = 0;
+    for x in [Some(100), Some(800), None] {
+        f.touch[0] = x.map(|x| (x, 100));
+        assert_eq!(e.process(&p, f, t)[0], 0)
+    }
+}

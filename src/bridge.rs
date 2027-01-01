@@ -1,0 +1,985 @@
+use crate::pad::{self, Frame};
+use evdev::{uinput::VirtualDevice, *};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Write},
+    os::fd::AsRawFd,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const SRC: [&str; 18] = [
+    "Square",
+    "Cross",
+    "Circle",
+    "Triangle",
+    "L1",
+    "R1",
+    "L2",
+    "R2",
+    "Share",
+    "Options",
+    "L3",
+    "R3",
+    "PS",
+    "Touch click",
+    "Up",
+    "Right",
+    "Down",
+    "Left",
+];
+pub const DEST: [&str; 70] = [
+    "A",
+    "B",
+    "X",
+    "Y",
+    "LB",
+    "RB",
+    "Back",
+    "Start",
+    "Guide",
+    "LS",
+    "RS",
+    "Up",
+    "Right",
+    "Down",
+    "Left",
+    "LT",
+    "RT",
+    "Off",
+    "Mouse left",
+    "Mouse right",
+    "Mouse middle",
+    "Mouse back",
+    "Mouse forward",
+    "Key Space",
+    "Key Enter",
+    "Key Esc",
+    "Key Tab",
+    "Key Shift",
+    "Key Ctrl",
+    "Key Alt",
+    "Key Up",
+    "Key Down",
+    "Key Left",
+    "Key Right",
+    "Key A",
+    "Key B",
+    "Key C",
+    "Key D",
+    "Key E",
+    "Key F",
+    "Key G",
+    "Key H",
+    "Key I",
+    "Key J",
+    "Key K",
+    "Key L",
+    "Key M",
+    "Key N",
+    "Key O",
+    "Key P",
+    "Key Q",
+    "Key R",
+    "Key S",
+    "Key T",
+    "Key U",
+    "Key V",
+    "Key W",
+    "Key X",
+    "Key Y",
+    "Key Z",
+    "Key 1",
+    "Key 2",
+    "Key 3",
+    "Key 4",
+    "Key 5",
+    "Key 6",
+    "Key 7",
+    "Key 8",
+    "Key 9",
+    "Key 0",
+];
+const BTN: [u16; 11] = [304, 305, 307, 308, 310, 311, 314, 315, 316, 317, 318];
+const AXES: [u16; 8] = [0, 1, 3, 4, 2, 5, 16, 17];
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Profile {
+    #[serde(default)]
+    pub output_mode: usize,
+    #[serde(default)]
+    pub tuning: crate::tuning::Tuning,
+    #[serde(default)]
+    pub actions: crate::actions::Actions,
+    pub name: String,
+    pub map: [usize; 18],
+    pub zone: [u8; 2],
+    pub flip: [bool; 2],
+    pub swap: bool,
+    pub rgb: [u8; 3],
+    pub gain: [u8; 2],
+    pub grab: bool,
+    #[serde(default)]
+    pub curves: [i16; 2],
+    #[serde(default)]
+    pub flip_x: [bool; 2],
+    #[serde(default)]
+    pub center: [i8; 4],
+}
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            name: "Standard".into(),
+            output_mode: 0,
+            tuning: Default::default(),
+            actions: Default::default(),
+            map: [2, 0, 1, 3, 4, 5, 15, 16, 6, 7, 9, 10, 8, 17, 11, 12, 13, 14],
+            zone: [10; 2],
+            flip: [false; 2],
+            swap: false,
+            rgb: [20, 110, 190],
+            gain: [70; 2],
+            grab: true,
+            curves: [0; 2],
+            flip_x: [false; 2],
+            center: [0; 4],
+        }
+    }
+}
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Bank {
+    pub list: Vec<Profile>,
+    pub index: usize,
+}
+impl Bank {
+    pub fn conflict(&self) -> Option<String> {
+        let mut games = std::collections::HashSet::new();
+        for p in &self.list {
+            let mut used = std::collections::HashSet::new();
+            for s in &p.actions.sequences {
+                if !s.steps.is_empty() && !used.insert(s.source) {
+                    return Some(format!(
+                        "{} has multiple sequences on {}. Choose different triggers.",
+                        p.name, SRC[s.source]
+                    ));
+                }
+            }
+            for g in p
+                .actions
+                .game
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+            {
+                if !games.insert(g.to_lowercase()) {
+                    return Some(format!(
+                        "Duplicate game rule for {g}. Remove one under Auto Profiles."
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn path() -> io::Result<PathBuf> {
+        let p = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .ok_or(io::Error::other("No config directory"))?;
+        Ok(p.join("padscope/profiles.json"))
+    }
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let b: Self = serde_json::from_slice(&fs::read(path)?)?;
+        if b.index >= b.list.len()
+            || b.list.iter().any(|p| {
+                p.curves.iter().any(|n| !(-75..=150).contains(n))
+                    || p.center.iter().any(|v| v.unsigned_abs() > 24)
+                    || p.output_mode > 3
+                    || !p.tuning.valid()
+                    || !p.actions.valid()
+                    || p.map.iter().any(|&v| v >= DEST.len())
+                    || p.zone.iter().any(|&v| v > 50)
+                    || p.gain.iter().any(|&v| v > 100)
+            })
+        {
+            return Err(io::Error::other("Invalid profile settings"));
+        }
+        Ok(b)
+    }
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(msg) = self.conflict() {
+            return Err(io::Error::other(msg));
+        }
+        fs::create_dir_all(path.parent().unwrap())?;
+        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        let mut file = fs::File::create_new(&tmp)?;
+        let result = (|| {
+            file.write_all(&serde_json::to_vec_pretty(self)?)?;
+            file.sync_all()?;
+            fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result
+    }
+}
+impl Profile {
+    #[cfg(test)]
+    pub fn output(&self, f: Frame) -> [i32; 19] {
+        self.mapped(f).0
+    }
+    pub fn corrected(&self, f: Frame, i: usize) -> [f32; 2] {
+        std::array::from_fn(|j| {
+            let k = i * 2 + j;
+            let c = 127.5 + self.center[k] as f32;
+            let d = f.axis[k] as f32 - c;
+            d / if d < 0. { c } else { 255. - c }
+        })
+    }
+    pub fn mapped(&self, f: Frame) -> ([i32; 19], u64) {
+        let mut out = [0; 19];
+        let mut b = [0; DEST.len()];
+        for (i, &dst) in self.tuning.bindings(self, f).iter().enumerate() {
+            let v = match i {
+                6 | 7 => {
+                    let j = i - 6;
+                    let v = self.tuning.trigger(j, f.trigger[j]);
+                    if v == 255 {
+                        b[self.tuning.full[j]] = 255
+                    }
+                    if matches!(dst, 15 | 16) {
+                        v as i32
+                    } else if v >= self.tuning.threshold[j] {
+                        255
+                    } else {
+                        0
+                    }
+                }
+                14..=17 => {
+                    let k = (i - 14) * 2;
+                    if [k, (k + 7) % 8, (k + 1) % 8]
+                        .iter()
+                        .any(|j| f.buttons & (1 << (14 + j)) != 0)
+                    {
+                        255
+                    } else {
+                        0
+                    }
+                }
+                _ => {
+                    if f.buttons & (1 << i) != 0 {
+                        255
+                    } else {
+                        0
+                    }
+                }
+            };
+            b[dst] = b[dst].max(v);
+        }
+        for i in 0..11 {
+            out[i] = (b[i] >= 128) as i32
+        }
+        for i in 0..2 {
+            let [x, y] = self.corrected(f, i).map(|v| v * 127.5);
+            let r = x.hypot(y);
+            let d = self.zone[i] as f32 * 1.275;
+            let k = self.tuning.curve(
+                i,
+                (r - d) / (self.tuning.max[i] as f32 * 1.275 - d),
+                self.curves[i],
+            ) * 32767.
+                / r.max(0.001);
+            let j = 11 + 2 * (i ^ self.swap as usize);
+            out[j] = (x * k).round() as i32 * if self.flip_x[i] { -1 } else { 1 };
+            out[j + 1] = (y * k).round() as i32 * if self.flip[i] { -1 } else { 1 };
+        }
+        out[15] = b[15];
+        out[16] = b[16];
+        out[17] = (b[12] / 128) - (b[14] / 128);
+        out[18] = (b[13] / 128) - (b[11] / 128);
+        let mut keys = 0u64;
+        for (i, &v) in b[18..].iter().enumerate() {
+            if v >= 128 {
+                keys |= 1 << i
+            }
+        }
+        (out, keys)
+    }
+}
+pub const MODES: [&str; 4] = [
+    "Xbox 360",
+    "DualShock 4 (evdev)",
+    "Keyboard / mouse only",
+    "Native passthrough",
+];
+#[cfg(test)]
+fn xbox() -> io::Result<VirtualDevice> {
+    gamepad(false)
+}
+fn virtual_pad(mode: usize) -> io::Result<Option<VirtualDevice>> {
+    if mode > 1 {
+        Ok(None)
+    } else {
+        gamepad(mode == 1).map(Some)
+    }
+}
+fn gamepad(ds4: bool) -> io::Result<VirtualDevice> {
+    let keys = AttributeSet::from_iter(BTN.map(KeyCode));
+    let mut v = VirtualDevice::builder()?
+        .name(if ds4 {
+            "DS4Linux Wireless Controller"
+        } else {
+            "DS4Linux Xbox 360 Controller"
+        })
+        .input_id(if ds4 {
+            InputId::new(BusType::BUS_USB, 0x54c, 0x9cc, 0x8111)
+        } else {
+            InputId::new(BusType::BUS_USB, 0x45e, 0x28e, 0x114)
+        })
+        .with_keys(&keys)?
+        .with_ff(&AttributeSet::from_iter([FFEffectCode::FF_RUMBLE]))?
+        .with_ff_effects_max(8);
+    for code in AXES {
+        let (min, max) = match code {
+            2 | 5 => (0, 255),
+            16 | 17 => (-1, 1),
+            _ if ds4 => (0, 255),
+            _ => (-32767, 32767),
+        };
+        v = v.with_absolute_axis(&UinputAbsSetup::new(
+            AbsoluteAxisCode(code),
+            AbsInfo::new(
+                if ds4 && matches!(code, 0 | 1 | 3 | 4) {
+                    128
+                } else {
+                    0
+                },
+                min,
+                max,
+                0,
+                0,
+                0,
+            ),
+        ))?;
+    }
+    v.build()
+}
+fn send_virtual(
+    v: &mut Option<VirtualDevice>,
+    mode: usize,
+    mut state: [i32; 19],
+    prev: &mut [i32; 19],
+) -> io::Result<()> {
+    if let Some(v) = v {
+        if mode == 1 {
+            for n in &mut state[11..15] {
+                *n = ((*n + 32767) * 255 + 32767) / 65534;
+            }
+        }
+        emit(v, state, prev)?;
+    }
+    Ok(())
+}
+fn emit(v: &mut VirtualDevice, state: [i32; 19], prev: &mut [i32; 19]) -> io::Result<()> {
+    let mut events = Vec::new();
+    for (i, &value) in state.iter().enumerate() {
+        if value != prev[i] {
+            events.push(if i < 11 {
+                InputEvent::new(1, BTN[i], value)
+            } else {
+                InputEvent::new(3, AXES[i - 11], value)
+            });
+        }
+    }
+    if !events.is_empty() {
+        v.emit(&events)?;
+        *prev = state;
+    }
+    Ok(())
+}
+fn physical(d: &pad::Device) -> io::Result<Device> {
+    for dir in fs::read_dir(d.sys.join("input"))?.flatten() {
+        for node in fs::read_dir(dir.path())?.flatten() {
+            if node.file_name().to_string_lossy().starts_with("event") {
+                if let Ok(dev) = Device::open(PathBuf::from("/dev/input").join(node.file_name())) {
+                    if dev
+                        .supported_keys()
+                        .is_some_and(|k| k.contains(KeyCode::BTN_SOUTH))
+                        && dev.input_id().vendor() == if d.pid >= 0x2000 { 0x57e } else { 0x54c }
+                        && dev.input_id().product() == d.pid
+                    {
+                        return Ok(dev);
+                    }
+                }
+            }
+        }
+    }
+    Err(io::Error::other("No matching DS4 gamepad event node"))
+}
+fn feedback(
+    v: &mut VirtualDevice,
+    d: &mut Device,
+    slots: &mut [Option<FFEffect>; 8],
+    gain: [u8; 2],
+) -> io::Result<()> {
+    let mut fd = libc::pollfd {
+        fd: v.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // The borrowed descriptor stays open and poll receives exactly one initialized slot.
+    if unsafe { libc::poll(&mut fd, 1, 0) } <= 0 || fd.revents & libc::POLLIN == 0 {
+        return Ok(());
+    }
+    let events: Vec<_> = v.fetch_events()?.collect();
+    for e in events {
+        match e.destructure() {
+            EventSummary::UInput(ev, UInputCode::UI_FF_UPLOAD, ..) => {
+                let mut request = v.process_ff_upload(ev)?;
+                request.set_retval(-libc::EINVAL);
+                let id = if request.effect_id() < 0 {
+                    slots.iter().position(Option::is_none)
+                } else {
+                    Some(request.effect_id() as usize)
+                };
+                let Some(i) = id.filter(|&i| i < 8) else {
+                    continue;
+                };
+                let mut data = request.effect();
+                if let FFEffectKind::Rumble {
+                    strong_magnitude,
+                    weak_magnitude,
+                } = &mut data.kind
+                {
+                    *strong_magnitude = (*strong_magnitude as u32 * gain[0] as u32 / 100) as u16;
+                    *weak_magnitude = (*weak_magnitude as u32 * gain[1] as u32 / 100) as u16;
+                    let result = if let Some(effect) = slots[i].as_mut() {
+                        effect.update(data)
+                    } else {
+                        d.upload_ff_effect(data).map(|eff| slots[i] = Some(eff))
+                    };
+                    if result.is_ok() {
+                        request.set_effect_id(i as i16);
+                        request.set_retval(0)
+                    }
+                }
+            }
+            EventSummary::UInput(ev, UInputCode::UI_FF_ERASE, ..) => {
+                let mut req = v.process_ff_erase(ev)?;
+                if let Some(slot) = slots.get_mut(req.effect_id() as usize) {
+                    *slot = None;
+                    req.set_retval(0)
+                }
+            }
+            EventSummary::ForceFeedback(_, id, n) => {
+                if let Some(Some(effect)) = slots.get_mut(id.0 as usize) {
+                    if n > 0 {
+                        effect.play(n)?
+                    } else {
+                        effect.stop()?
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+pub struct Bridge {
+    watch: Option<mpsc::Sender<()>>,
+    pub switched: Option<mpsc::Receiver<usize>>,
+
+    pub changes: mpsc::Sender<Profile>,
+    stop: mpsc::Sender<()>,
+    handle: Option<thread::JoinHandle<io::Result<()>>>,
+}
+impl Bridge {
+    pub fn configured(src: &pad::Device, bank: &Bank) -> io::Result<Self> {
+        if let Some(msg) = bank.conflict() {
+            return Err(io::Error::other(msg));
+        }
+        let mut worker = Self::start(src, bank.list[bank.index].clone())?;
+        if bank.list.iter().any(|p| !p.actions.game.trim().is_empty()) {
+            let bank = bank.clone();
+            let changes = worker.changes.clone();
+            let (tx, rx) = mpsc::channel();
+            let (notify, events) = mpsc::channel();
+            worker.watch = Some(tx);
+            worker.switched = Some(events);
+            thread::Builder::new()
+                .name("game-profiles".into())
+                .spawn(move || {
+                    let mut current = bank.index;
+                    loop {
+                        let next = crate::actions::match_running(&bank.list, bank.index);
+                        if current != next {
+                            if changes.send(bank.list[next].clone()).is_err()
+                                || notify.send(next).is_err()
+                            {
+                                break;
+                            }
+                            current = next;
+                        }
+                        if !matches!(
+                            rx.recv_timeout(Duration::from_millis(1000)),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            break;
+                        }
+                    }
+                })?;
+        }
+        Ok(worker)
+    }
+
+    pub fn start(src: &pad::Device, p: Profile) -> io::Result<Self> {
+        let mut raw = pad::Device::select(Some(&src.identity))?;
+        raw.lock_output()?;
+        if raw.node != src.node || raw.pid != src.pid {
+            return Err(io::Error::other("Controller changed"));
+        }
+        let mut aux = crate::aux::Output::default();
+        if p.output_mode != 3 {
+            aux.configure(&p)?;
+        }
+        let mut d = physical(src)?;
+        let mut v = virtual_pad(p.output_mode)?;
+        if p.grab && p.output_mode != 3 {
+            d.grab()?
+        }
+        let (changes, updates) = mpsc::channel::<Profile>();
+        let (stop, rx) = mpsc::channel();
+        let handle = thread::Builder::new()
+            .name("ds4linux-input".into())
+            .spawn(move || {
+                let mut p = p;
+                let mut engine = crate::actions::Engine::default();
+                let mut slots = std::array::from_fn(|_| None);
+                let mut prev = [i32::MIN; 19];
+                let mut last = Instant::now();
+                while let Err(mpsc::TryRecvError::Empty) = rx.try_recv() {
+                    while let Ok(next) = updates.try_recv() {
+                        send_virtual(&mut v, p.output_mode, [0; 19], &mut prev)?;
+                        if next.output_mode == 3 {
+                            aux.apply(0, [0; 2])?
+                        } else {
+                            aux.configure(&next)?
+                        }
+                        if next.output_mode != p.output_mode {
+                            slots = std::array::from_fn(|_| None);
+                            v = virtual_pad(next.output_mode)?;
+                            prev = [i32::MIN; 19];
+                        }
+                        if (p.grab && p.output_mode != 3) != (next.grab && next.output_mode != 3) {
+                            if next.grab && next.output_mode != 3 {
+                                d.grab()?
+                            } else {
+                                d.ungrab()?
+                            }
+                        }
+                        engine = crate::actions::Engine::default();
+                        p = next;
+                    }
+                    for _ in 0..32 {
+                        let Some(f) = raw.next()? else { break };
+                        last = Instant::now();
+                        if p.output_mode == 3 {
+                            continue;
+                        }
+                        let out = engine.process(&p, f, last);
+                        send_virtual(&mut v, p.output_mode, out, &mut prev)?;
+                        aux.apply(engine.keys, engine.delta)?;
+                    }
+                    if last.elapsed() > Duration::from_millis(500) {
+                        return Err(io::Error::other("Controller stopped reporting"));
+                    }
+                    if let Some(dev) = v.as_mut() {
+                        feedback(dev, &mut d, &mut slots, p.gain)?;
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+                send_virtual(&mut v, p.output_mode, [0; 19], &mut prev)?;
+                Ok(())
+            })?;
+        Ok(Self {
+            watch: None,
+            switched: None,
+            changes,
+            stop,
+            handle: Some(handle),
+        })
+    }
+    pub fn finished(&self) -> bool {
+        self.handle.as_ref().unwrap().is_finished()
+    }
+    pub fn end(&mut self) -> io::Result<()> {
+        self.watch = None;
+        let _ = self.stop.send(());
+        if let Some(h) = self.handle.take() {
+            h.join()
+                .map_err(|_| io::Error::other("Input worker stopped"))??
+        }
+        Ok(())
+    }
+}
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        let _ = self.end();
+    }
+}
+pub fn pulse(src: &pad::Device, gain: [u8; 2]) -> io::Result<FFEffect> {
+    let mut dev = physical(src)?;
+    let mut fx = dev.upload_ff_effect(FFEffectData {
+        direction: 0,
+        trigger: FFTrigger::default(),
+        replay: FFReplay {
+            length: 300,
+            delay: 0,
+        },
+        kind: FFEffectKind::Rumble {
+            strong_magnitude: gain[0] as u16 * 655,
+            weak_magnitude: gain[1] as u16 * 655,
+        },
+    })?;
+    fx.play(1)?;
+    Ok(fx)
+}
+pub struct Light {
+    bt: bool,
+    file: fs::File,
+    original: [u8; 3],
+}
+fn light_packet(bt: bool, rgb: [u8; 3]) -> Vec<u8> {
+    if bt {
+        let mut data = vec![0; 78];
+        data[0] = 0x11;
+        data[1] = 0xc0;
+        data[3] = 2;
+        data[8..11].copy_from_slice(&rgb);
+        let checksum = pad::crc(0xa2, &data[..74]);
+        data[74..].copy_from_slice(&checksum.to_le_bytes());
+        data
+    } else {
+        let mut data = vec![0; 32];
+        data[0] = 5;
+        data[1] = 2;
+        data[6..9].copy_from_slice(&rgb);
+        data
+    }
+}
+impl Light {
+    pub fn open(d: &pad::Device) -> io::Result<Self> {
+        if !matches!(d.pid, 0x5c4 | 0x9cc) {
+            return Err(io::Error::other(
+                "Light control is available on DualShock 4 only",
+            ));
+        }
+        let mut original = [0; 3];
+        for (i, c) in ["red", "green", "blue"].iter().enumerate() {
+            let e = fs::read_dir(d.sys.join("leds"))?
+                .flatten()
+                .find(|p| p.file_name().to_string_lossy().ends_with(&format!(":{c}")))
+                .ok_or(io::Error::other("Missing RGB node"))?;
+            original[i] = fs::read_to_string(e.path().join("brightness"))?
+                .trim()
+                .parse()
+                .map_err(io::Error::other)?;
+        }
+        Ok(Self {
+            bt: d.bt,
+            file: fs::OpenOptions::new().write(true).open(&d.node)?,
+            original,
+        })
+    }
+    pub fn set(&mut self, rgb: [u8; 3]) -> io::Result<()> {
+        let report = light_packet(self.bt, rgb);
+        if self.file.write(&report)? != report.len() {
+            return Err(io::Error::other("Short LED write"));
+        }
+        Ok(())
+    }
+}
+impl Drop for Light {
+    fn drop(&mut self) {
+        let _ = self.set(self.original);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mapping() {
+        let mut p = Profile::default();
+        let mut f = Frame {
+            axis: [128; 4],
+            buttons: (1 << 1) | (1 << 15),
+            trigger: [32, 201],
+            ..Default::default()
+        };
+        let o = p.output(f);
+        assert_eq!(o[0], 1);
+        assert_eq!(&o[11..], &[0, 0, 0, 0, 32, 201, 1, -1]);
+        p.map[1] = 1;
+        p.map[7] = 17;
+        p.flip[0] = true;
+        p.swap = true;
+        f.axis[1] = 0;
+        let o = p.output(f);
+        assert_eq!(&o[..2], &[0, 1]);
+        assert!(o[14] > 32760);
+        assert_eq!(o[16], 0);
+        p.map[1] = 15;
+        assert_eq!(p.output(f)[15], 255);
+    }
+    #[test]
+    fn storage() {
+        let tmp = std::env::temp_dir().join(format!("padscope-test-{}", std::process::id()));
+        fs::create_dir(&tmp).unwrap();
+        let file = tmp.join("settings");
+        let mut b = Bank {
+            index: 1,
+            list: vec![Profile::default(); 2],
+        };
+        b.list[1].name = "Racing".into();
+        b.save(&file).unwrap();
+        assert_eq!(Bank::load(&file).unwrap().list, b.list);
+        b.list[1].map[0] = 123;
+        b.save(&file).unwrap();
+        assert!(Bank::load(&file).is_err());
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(tmp).unwrap();
+    }
+    fn wait() {
+        thread::sleep(Duration::from_millis(350))
+    }
+    #[test]
+    #[ignore]
+    fn live_bridge() -> io::Result<()> {
+        let src = pad::Device::open()?;
+        let mut physical_pad = physical(&src)?;
+        let mut worker = Bridge::start(&src, Profile::default())?;
+        wait();
+        assert!(physical_pad.grab().is_err());
+        let (_, mut device) = evdev::enumerate()
+            .find(|(_, d)| d.name() == Some("DS4Linux Xbox 360 Controller"))
+            .expect("virtual pad missing");
+        assert_eq!(device.input_id().vendor(), 0x45e);
+        let mut changed = Profile::default();
+        changed.grab = false;
+        worker.changes.send(changed).unwrap();
+        wait();
+        physical_pad.grab()?;
+        physical_pad.ungrab()?;
+        worker.changes.send(Profile::default()).unwrap();
+        wait();
+        assert!(physical_pad.grab().is_err());
+        assert_eq!(device.input_id().vendor(), 0x45e);
+        assert_eq!(device.get_abs_state()?[0].maximum, 32767);
+        assert!(device
+            .supported_keys()
+            .unwrap()
+            .contains(KeyCode::BTN_SOUTH));
+        let mut data = FFEffectData {
+            direction: 0,
+            trigger: FFTrigger::default(),
+            replay: FFReplay {
+                length: 150,
+                delay: 0,
+            },
+            kind: FFEffectKind::Rumble {
+                strong_magnitude: 20000,
+                weak_magnitude: 0,
+            },
+        };
+        let mut fx = device.upload_ff_effect(data)?;
+        fx.play(1)?;
+        wait();
+        fx.stop()?;
+        data.kind = FFEffectKind::Rumble {
+            strong_magnitude: 0,
+            weak_magnitude: 22000,
+        };
+        fx.update(data)?;
+        fx.play(1)?;
+        wait();
+        fx.stop()?;
+        drop(fx);
+        drop(device);
+        worker.end()?;
+        physical_pad.grab()?;
+        physical_pad.ungrab()?;
+        let mut light = Light::open(&src)?;
+        light.set([12, 80, 55])?;
+        wait();
+        drop(light);
+        let _pulse = pulse(&src, [25, 0])?;
+        wait();
+        Ok(())
+    }
+    #[test]
+    #[ignore]
+    fn virtual_axis() -> io::Result<()> {
+        let mut v = xbox()?;
+        wait();
+        let path = v.enumerate_dev_nodes_blocking()?.next().unwrap()?;
+        let reader = Device::open(path)?;
+        let mut prev = [0; 19];
+        let mut state = prev;
+        state[15] = 63;
+        emit(&mut v, state, &mut prev)?;
+        assert_eq!(reader.get_abs_state()?[2].value, 63);
+        emit(&mut v, [0; 19], &mut prev)?;
+        assert_eq!(reader.get_abs_state()?[2].value, 0);
+        Ok(())
+    }
+}
+
+#[test]
+fn bt_light() {
+    assert_eq!(
+        light_packet(true, [12, 45, 90]),
+        [
+            17, 192, 0, 2, 0, 0, 0, 0, 12, 45, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 76, 221, 92, 147
+        ]
+    );
+}
+#[test]
+#[ignore]
+fn simultaneous_outputs() -> io::Result<()> {
+    let mut devices = (0..4).map(|_| xbox()).collect::<io::Result<Vec<_>>>()?;
+    thread::sleep(Duration::from_millis(350));
+    let mut readers = vec![];
+    for (i, v) in devices.iter_mut().enumerate() {
+        let path = v.enumerate_dev_nodes_blocking()?.next().unwrap()?;
+        readers.push(Device::open(path)?);
+        let mut state = [0; 19];
+        state[15] = 10 * (i + 1) as i32;
+        emit(v, state, &mut [0; 19])?;
+    }
+    for (i, d) in readers.iter().enumerate() {
+        assert_eq!(d.get_abs_state()?[2].value, 10 * (i + 1) as i32);
+    }
+    for (i, v) in devices.iter_mut().enumerate() {
+        let mut prev = [0; 19];
+        prev[15] = 10 * (i + 1) as i32;
+        emit(v, [0; 19], &mut prev)?;
+    }
+    Ok(())
+}
+#[test]
+#[ignore]
+fn game_watcher_switches_and_restores() {
+    let d = pad::Device::open().unwrap();
+    let name = format!("ds4-{}", std::process::id());
+    let file = std::env::temp_dir().join(&name);
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &file).unwrap();
+    let mut b = Bank {
+        index: 0,
+        list: vec![Profile::default(); 2],
+    };
+    b.list[1].actions.game = name;
+    let mut worker = Bridge::configured(&d, &b).unwrap();
+    let mut child = std::process::Command::new(&file)
+        .args(["--ignored", "--exact", "tests::timed_live_sample"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    fs::remove_file(file).unwrap();
+    let rx = worker.switched.as_ref().unwrap();
+    let selected = rx.recv_timeout(Duration::from_secs(4));
+    assert!(child.try_wait().unwrap().is_none());
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(selected.unwrap(), 1);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(4)).unwrap(), 0);
+    worker.end().unwrap();
+}
+#[test]
+#[ignore]
+fn playstation_slot() -> io::Result<()> {
+    assert!(virtual_pad(2)?.is_none() && virtual_pad(3)?.is_none());
+    let mut v = virtual_pad(1)?;
+    thread::sleep(Duration::from_millis(400));
+    let path = v
+        .as_mut()
+        .unwrap()
+        .enumerate_dev_nodes_blocking()?
+        .next()
+        .unwrap()?;
+    let r = Device::open(path)?;
+    assert_eq!(r.input_id().product(), 0x9cc);
+    let mut prev = [i32::MIN; 19];
+    let mut out = [0; 19];
+    out[11] = -32767;
+    send_virtual(&mut v, 1, out, &mut prev)?;
+    assert_eq!(r.get_abs_state()?[0].value, 0);
+    out[11] = 32767;
+    send_virtual(&mut v, 1, out, &mut prev)?;
+    assert_eq!(r.get_abs_state()?[0].value, 255);
+    send_virtual(&mut v, 1, [0; 19], &mut prev)?;
+    assert_eq!(r.get_abs_state()?[0].value, 128);
+    Ok(())
+}
+#[test]
+fn backup_restore() -> io::Result<()> {
+    let path = std::env::temp_dir().join(format!("ds4linux-{}-backup", std::process::id()));
+    fs::create_dir(&path)?;
+    let b = Bank {
+        index: 0,
+        list: vec![Profile::default()],
+    };
+    let p = path.join("profiles.backup.json");
+    b.save(&p)?;
+    assert!(Bank::load(&p)? == b);
+    fs::write(&p, "{}")?;
+    assert!(Bank::load(&p).is_err());
+    fs::remove_file(p)?;
+    fs::remove_dir(path)
+}
+#[test]
+#[ignore]
+fn sdl_client() -> io::Result<()> {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("ds4linux-sdl-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let exe = dir.join("game");
+    assert!(Command::new("cc")
+        .args(["tests/sdl.c", "-lSDL2", "-o"])
+        .arg(&exe)
+        .status()?
+        .success());
+    for mode in 0..=1 {
+        let mut v = virtual_pad(mode)?;
+        thread::sleep(Duration::from_millis(500));
+        let mut game = Command::new(&exe)
+            .env("SDL_JOYSTICK_HIDAPI_PS4", if mode == 1 { "0" } else { "1" })
+            .arg(
+                v.as_mut()
+                    .unwrap()
+                    .enumerate_dev_nodes_blocking()?
+                    .next()
+                    .unwrap()?,
+            )
+            .spawn()?;
+        let mut prev = [i32::MIN; 19];
+        for on in [false, true, false] {
+            let mut out = [0; 19];
+            if on {
+                out[11] = 32767;
+                out[0] = 1;
+            }
+            send_virtual(&mut v, mode, out, &mut prev)?;
+            thread::sleep(Duration::from_millis(300));
+        }
+        assert!(game.wait()?.success());
+    }
+    fs::remove_file(exe)?;
+    fs::remove_dir(dir)
+}
