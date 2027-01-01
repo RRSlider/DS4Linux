@@ -13,6 +13,12 @@ pub enum Stage {
 #[serde(default)]
 pub struct Precision {
     pub axial: bool,
+    pub independent: bool,
+    pub dead: [u8; 2],
+    pub boost: [u8; 2],
+    pub trigger_limit: u8,
+    pub trigger_bezier: bool,
+    pub trigger_points: [u8; 4],
     pub square: bool,
     pub rotation: i16,
     pub vertical: u16,
@@ -27,6 +33,12 @@ impl Default for Precision {
     fn default() -> Self {
         Self {
             axial: false,
+            independent: false,
+            dead: [8; 2],
+            boost: [0; 2],
+            trigger_limit: 100,
+            trigger_bezier: false,
+            trigger_points: [25, 25, 75, 75],
             square: false,
             rotation: 0,
             vertical: 100,
@@ -41,7 +53,10 @@ impl Default for Precision {
 }
 impl Precision {
     pub fn curve(&self, x: f32) -> f32 {
-        let [a, b, c, d] = self.points.map(|v| v.min(100) as f32 / 100.);
+        Self::cubic(self.points, x)
+    }
+    pub fn cubic(points: [u8; 4], x: f32) -> f32 {
+        let [a, b, c, d] = points.map(|v| v.min(100) as f32 / 100.);
         let f = |t: f32, p: f32, q: f32| {
             3. * (1. - t).powi(2) * t * p + 3. * (1. - t) * t * t * q + t * t * t
         };
@@ -67,6 +82,20 @@ impl Precision {
         let d = p.zone[i] as f32 / 100.;
         let max = p.tuning.max[i] as f32 / 100.;
         let response = |v: f32| p.tuning.curve(i, (v - d) / (max - d), p.curves[i]);
+        if self.axial && self.independent {
+            return std::array::from_fn(|j| {
+                let v = [x1, y1][j];
+                let d = self.dead[j] as f32 / 100.;
+                if v.abs() <= d {
+                    return 0.;
+                }
+                let base = p.tuning.anti[i] as f32 / 100.;
+                let y = (p.tuning.curve(i, (v.abs() - d) / (max - d), p.curves[i]) - base)
+                    / (1. - base);
+                let a = self.boost[j] as f32 / 100.;
+                v.signum() * (a + (1. - a) * y)
+            });
+        }
         if self.axial {
             return [x1, y1].map(|a| a.signum() * response(a.abs()));
         }
@@ -81,6 +110,27 @@ impl Precision {
     }
     pub fn edit(&mut self, ui: &mut Ui) {
         ui.checkbox(&mut self.axial, "Axial dead zones");
+        if self.axial {
+            ui.checkbox(&mut self.independent, "Separate X and Y response");
+            if self.independent {
+                for (j, axis) in ["X", "Y"].iter().enumerate() {
+                    ui.add(
+                        Slider::new(&mut self.dead[j], 0..=50).text(format!("{axis} dead zone %")),
+                    );
+                    ui.add(
+                        Slider::new(&mut self.boost[j], 0..=75)
+                            .text(format!("{axis} anti-dead zone %")),
+                    );
+                }
+            }
+        }
+        ui.add(Slider::new(&mut self.trigger_limit, 1..=100).text("Trigger output cap %"));
+        ui.checkbox(&mut self.trigger_bezier, "Trigger Bézier response");
+        if self.trigger_bezier {
+            for (v, label) in self.trigger_points.iter_mut().zip(["X1", "Y1", "X2", "Y2"]) {
+                ui.add(Slider::new(v, 0..=100).text(label));
+            }
+        }
         ui.add_enabled(
             !self.axial,
             Checkbox::new(&mut self.square, "Square output"),
@@ -280,4 +330,26 @@ fn calibrated_rest() {
             assert_eq!(&p.output(f)[11..13], &[0, 0]);
         }
     }
+}
+#[test]
+fn axial_and_trigger_cap() {
+    let mut p = Profile::default();
+    let q = &mut p.tuning.precise[0];
+    q.axial = true;
+    q.independent = true;
+    q.dead = [50, 0];
+    q.trigger_limit = 50;
+    q.trigger_bezier = true;
+    p.tuning.full[0] = 3;
+    let o = p
+        .mapped(Frame {
+            axis: [160, 160, 128, 128],
+            trigger: [255, 0],
+            ..Default::default()
+        })
+        .0;
+    assert_eq!(o[11], 0);
+    assert!(o[12] > 0);
+    assert_eq!(o[15], 128);
+    assert_eq!(o[3], 1);
 }

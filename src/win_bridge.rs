@@ -273,6 +273,9 @@ impl Bridge {
                                 game.sample(raw, &p, now);
                             }
                         }
+                        if p.actions.pointer == 5 {
+                            aux.absolute(p.actions.motion.absolute(f))?;
+                        }
                         aux.apply(engine.keys, engine.delta, engine.wheel)?;
                         for &event in &engine.events {
                             if event == 2 {

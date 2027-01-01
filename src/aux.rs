@@ -10,6 +10,8 @@ pub struct Output {
     keyboard: Option<VirtualDevice>,
     mouse: Option<VirtualDevice>,
     previous: u64,
+    tablet: Option<VirtualDevice>,
+    last: Option<[i32; 2]>,
 }
 pub fn events(old: u64, new: u64, xy: [i32; 2]) -> [Vec<InputEvent>; 2] {
     let mut batches = [vec![], vec![]];
@@ -89,8 +91,45 @@ impl Output {
         }
         Ok(())
     }
+    pub fn absolute(&mut self, xy: Option<[i32; 2]>) -> io::Result<()> {
+        if self.last != xy {
+            if let Some(t) = self.tablet.as_mut() {
+                if let Some([x, y]) = xy {
+                    t.emit(&[
+                        InputEvent::new(1, 320, 1),
+                        InputEvent::new(3, 0, x),
+                        InputEvent::new(3, 1, y),
+                    ])?;
+                } else {
+                    t.emit(&[InputEvent::new(1, 320, 0)])?;
+                }
+            }
+            self.last = xy;
+        }
+        Ok(())
+    }
     pub fn configure(&mut self, p: &crate::bridge::Profile) -> io::Result<()> {
         self.apply(0, [0; 2])?;
+        self.absolute(None)?;
+        if p.actions.pointer == 5 && self.tablet.is_none() {
+            use evdev::{AbsInfo, AbsoluteAxisCode, UinputAbsSetup};
+            let mut b = VirtualDevice::builder()?
+                .name("DS4Linux Absolute Pen")
+                .with_keys(&AttributeSet::from_iter([
+                    KeyCode::BTN_TOOL_PEN,
+                    KeyCode::BTN_TOUCH,
+                ]))?;
+            for (axis, res) in [
+                (AbsoluteAxisCode::ABS_X, 650),
+                (AbsoluteAxisCode::ABS_Y, 1300),
+            ] {
+                b = b.with_absolute_axis(&UinputAbsSetup::new(
+                    axis,
+                    AbsInfo::new(0, 0, 65535, 0, 0, res),
+                ))?;
+            }
+            self.tablet = Some(b.build()?);
+        }
         self.prepare(p)
     }
     pub fn scroll(&mut self, n: i32) -> io::Result<()> {
@@ -122,6 +161,7 @@ impl Output {
 }
 impl Drop for Output {
     fn drop(&mut self) {
+        let _ = self.absolute(None);
         let _ = self.apply(0, [0; 2]);
     }
 }

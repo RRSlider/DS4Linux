@@ -101,7 +101,7 @@ impl Actions {
     pub fn valid(&self) -> bool {
         self.player <= 4
             && self.motion.valid()
-            && self.pointer <= 4
+            && self.pointer <= 5
             && self.gate <= 14
             && self.threshold <= 500
             && self.speed <= 400
@@ -201,7 +201,7 @@ impl Engine {
         let f = self.filter.apply(p, f, now);
         let a = &p.actions;
         let old = self.last.replace(f.buttons).unwrap_or(f.buttons);
-        let rising = f.buttons & !old;
+        let gate = |b| a.motion.gate(a.gate, b);
         self.events.clear();
         self.led = None;
         let down = |bits: u32, i: usize| {
@@ -215,7 +215,7 @@ impl Engine {
             }
         };
         let mut held = [false; 16];
-        if a.gate < 14 && rising & (1 << a.gate) != 0 {
+        if gate(f.buttons) && !gate(old) {
             self.latched = !self.latched
         }
         let mut input = f;
@@ -345,11 +345,11 @@ impl Engine {
         let turn = self.flick.update(&a.motion, f, &mut o, dt);
         if !f.basic
             && a.gyro
-            && (a.gate == 14
+            && ((a.gate == 14 && a.motion.second_gate == 14)
                 || if a.motion.toggle {
                     self.latched
                 } else {
-                    f.buttons & (1 << a.gate) != 0
+                    gate(f.buttons)
                 })
         {
             for i in 0..2 {
@@ -564,13 +564,23 @@ pub fn editor(
     if !macros {
         ui.horizontal_wrapped(|ui| {
             ui.label("Mouse source");
-            for (i, t) in ["Off", "Gyro", "Right stick", "Touchpad", "Touch to stick"]
-                .iter()
-                .enumerate()
+            for (i, t) in [
+                "Off",
+                "Gyro",
+                "Right stick",
+                "Touchpad",
+                "Touch to stick",
+                "Absolute touch",
+            ]
+            .iter()
+            .enumerate()
             {
                 ui.selectable_value(&mut a.pointer, i, *t);
             }
         });
+        if a.pointer == 5 {
+            ui.label("One finger positions the pointer. Two fingers suspend tracking. Linux requires compositor support for absolute pointers.");
+        }
         ui.checkbox(&mut a.gyro, "Enable gyro aim");
         a.motion.edit(ui);
         ui.label("Gyro uses the selected stick unless Gyro is the mouse source. Touchpad uses two fingers to scroll.");

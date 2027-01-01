@@ -71,6 +71,17 @@ pub struct Output {
     held: u64,
 }
 impl Output {
+    pub fn absolute(&mut self, xy: Option<[i32; 2]>) -> io::Result<()> {
+        if let Some([x, y]) = xy {
+            send(mouse(
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                0,
+                x,
+                y,
+            ))?;
+        }
+        Ok(())
+    }
     pub fn apply(&mut self, keys: u64, xy: [i32; 2], wheel: i32) -> io::Result<()> {
         let mut error = None;
         // Release modifiers last and press them first.

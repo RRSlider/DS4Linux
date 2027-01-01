@@ -77,7 +77,10 @@ impl Tuning {
             && self.shift <= 14
             && self.layer.iter().all(|&v| v <= DEST.len())
             && (0..2).all(|i| {
-                self.precise[i].vertical <= 200
+                self.precise[i].dead.iter().all(|&x| x <= 50)
+                    && self.precise[i].boost.iter().all(|&x| x <= 75)
+                    && (1..=100).contains(&self.precise[i].trigger_limit)
+                    && self.precise[i].vertical <= 200
                     && self.precise[i].fuzz <= 12
                     && self.anti[i] <= 75
                     && (51..=100).contains(&self.max[i])
@@ -95,9 +98,13 @@ impl Tuning {
         if val >= self.trigger_max[i] {
             255
         } else {
-            (x.powf(1. + self.trigger_curve[i] as f32 / 100.) * 255.)
-                .round()
-                .min(254.) as u8
+            let q = &self.precise[i];
+            let shaped = if q.trigger_bezier {
+                crate::precision::Precision::cubic(q.trigger_points, x)
+            } else {
+                x.powf(1. + self.trigger_curve[i] as f32 / 100.)
+            };
+            (shaped * 255.).round().min(254.) as u8
         }
     }
     pub fn curve(&self, i: usize, t: f32, power: i16) -> f32 {

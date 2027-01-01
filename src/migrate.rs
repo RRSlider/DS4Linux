@@ -145,6 +145,10 @@ pub fn load(path: &Path) -> io::Result<(Profile, String)> {
                             p.tuning.trigger_min[side] = x;
                             true
                         }
+                        ("L2MaxOutput" | "R2MaxOutput", Some(x)) if (1..=100).contains(&x) => {
+                            p.tuning.precise[side].trigger_limit = x;
+                            true
+                        }
                         ("RumbleBoost", Some(x)) if x <= 100 => {
                             p.gain = [x; 2];
                             true

@@ -398,7 +398,7 @@ impl Profile {
                     {
                         0
                     } else if matches!(dst, 15 | 16) {
-                        v as i32
+                        (v as i32 * self.tuning.precise[j].trigger_limit as i32 + 50) / 100
                     } else if v >= self.tuning.threshold[j] {
                         255
                     } else {
@@ -944,6 +944,9 @@ impl Bridge {
                             x.tick(raw.usb, out, &p)?;
                         }
                         send_virtual(&mut v, p.output_mode, out, &mut prev)?;
+                        if p.actions.pointer == 5 {
+                            aux.absolute(p.actions.motion.absolute(f))?;
+                        }
                         aux.apply(engine.keys, engine.delta)?;
                         aux.scroll(engine.wheel)?;
                         if let Ok(mut m) = meter.try_lock() {

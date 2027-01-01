@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Motion {
     pub left: bool,
+    pub second_gate: usize,
+    pub either: bool,
     pub axis: usize,
     pub swipe: [usize; 4],
     pub swipe_at: u16,
@@ -37,6 +39,8 @@ impl Default for Motion {
     fn default() -> Self {
         Self {
             left: false,
+            second_gate: 14,
+            either: false,
             axis: 0,
             swipe: [17; 4],
             swipe_at: 4000,
@@ -70,7 +74,8 @@ impl Default for Motion {
 }
 impl Motion {
     pub fn valid(&self) -> bool {
-        self.axis <= 2
+        self.second_gate <= 14
+            && self.axis <= 2
             && self.swipe.iter().all(|&k| k < DEST.len())
             && (100..=32000).contains(&self.swipe_at)
             && self.touch_scale <= 300
@@ -86,6 +91,30 @@ impl Motion {
             && self.split[1] <= 942
             && self.taps.iter().all(|&v| v < DEST.len())
     }
+    pub fn gate(&self, first: usize, b: u32) -> bool {
+        let on = |k: usize| b & (1 << k) != 0;
+        match (first, self.second_gate) {
+            (14, 14) => true,
+            (14, k) | (k, 14) => on(k),
+            (i, j) if self.either => on(i) || on(j),
+            (i, j) => on(i) && on(j),
+        }
+    }
+    pub fn absolute(&self, f: Frame) -> Option<[i32; 2]> {
+        let (x, y) = f.touch[0]?;
+        if f.touch[1].is_some() {
+            return None;
+        }
+        Some(std::array::from_fn(|i| {
+            let max = [1919, 941][i];
+            let n = ([x, y][i] as i64).min(max) * 65535 / max;
+            if self.invert_touch[i] {
+                65535 - n as i32
+            } else {
+                n as i32
+            }
+        }))
+    }
     pub fn region(&self, x: i32, y: i32) -> usize {
         self.taps[(x >= self.split[0] as i32) as usize + 2 * (y >= self.split[1] as i32) as usize]
     }
@@ -100,7 +129,9 @@ ui.checkbox(&mut self.invert_touch[0],"Invert horizontal");ui.checkbox(&mut self
 ui.checkbox(&mut self.trackball, "Touchpad trackball momentum");
             ui.checkbox(&mut self.left, "Aim with left stick");
             ui.checkbox(&mut self.adaptive, "Reduce smoothing during fast turns");
-            ui.checkbox(&mut self.toggle, "Toggle gyro on button press");
+            ComboBox::from_id_salt("second gate").selected_text(if self.second_gate==14{"No second button"}else{crate::bridge::SRC[self.second_gate]}).show_ui(ui,|ui|{ui.selectable_value(&mut self.second_gate,14,"No second button");for (i,k) in crate::bridge::SRC[..14].iter().enumerate(){ui.selectable_value(&mut self.second_gate,i,*k);}});
+if self.second_gate!=14{ui.checkbox(&mut self.either,"Either button activates (otherwise require both)");}
+ui.checkbox(&mut self.toggle, "Toggle gyro on button press");
             ui.checkbox(&mut self.roll, "Use roll instead of yaw");
             ui.add(
                 Slider::new(&mut self.pitch, 0..=300)
@@ -253,4 +284,24 @@ fn turns() {
         assert_eq!(o[13], 0);
     }
     assert!((n - 900.).abs() < 0.1)
+}
+#[test]
+fn absolute_and_gates() {
+    let mut m = Motion {
+        second_gate: 5,
+        ..Default::default()
+    };
+    assert!(!m.gate(4, 16));
+    assert!(m.gate(4, 48));
+    m.either = true;
+    assert!(m.gate(4, 32));
+    let mut f = Frame {
+        touch: [Some((1919, 0)), None],
+        ..Default::default()
+    };
+    assert_eq!(m.absolute(f), Some([65535, 0]));
+    m.invert_touch = [true, true];
+    assert_eq!(m.absolute(f), Some([0, 65535]));
+    f.touch[1] = Some((1, 2));
+    assert_eq!(m.absolute(f), None);
 }
