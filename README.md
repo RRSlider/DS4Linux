@@ -1,4 +1,4 @@
-# DS4Linux 1.4
+# DS4Linux 1.4.1
 
 A Rust controller monitor and remapper for Linux. The primary test device is a wired DualShock 4 V2. Start in monitor mode, tune a profile against live readings, then enable output when ready.
 
@@ -11,6 +11,8 @@ Download the [latest release](https://github.com/RRSlider/DS4Linux/releases/late
 Run as your desktop user. Device permissions depend on the distribution. The packages do not change permissions, start a service or enable login launch. Monitoring needs controller hidraw read access. Virtual devices require writable /dev/uinput and access to the gamepad event device. Check the Log if Start fails.
 
 ## First session
+
+Where a system tray is available, choose **Stop all outputs** from the DS4Linux menu to stop virtual controllers, motion streaming and effects, and cancel pending reconnects.
 
 1. Connect a controller. **Controllers** shows the primary pad, transport, battery, driver readings and input history. Choose a fallback profile here. Monitoring alone sends no game controls.
 2. Open **Profiles → Controls**. Select a button in the diagram to remap it. The table below includes the same mappings. Stick clicks are the two moving stick circles. Local preview displays predicted virtual axes and held keys. Very short actions may pass between redraws.

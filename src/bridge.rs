@@ -714,7 +714,7 @@ impl Bridge {
                                 None
                             }
                         });
-                        lights.tick(&raw, &p, f, now, gap, slot, color);
+                        lights.tick(&raw, &p, f, (now, gap), slot, color);
                         if let Ok(mut m) = meter.try_lock() {
                             m.add(gap.as_micros() as u64);
                             m.color = lights.last();
@@ -920,8 +920,10 @@ mod tests {
             .find(|(_, d)| d.name() == Some("DS4Linux Xbox 360 Controller"))
             .expect("virtual pad missing");
         assert_eq!(device.input_id().vendor(), 0x45e);
-        let mut changed = Profile::default();
-        changed.grab = false;
+        let changed = Profile {
+            grab: false,
+            ..Default::default()
+        };
         worker.changes.send(changed).unwrap();
         wait();
         physical_pad.grab()?;

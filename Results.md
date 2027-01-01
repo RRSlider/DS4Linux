@@ -1,4 +1,4 @@
-# DS4Linux 1.4.0 verification
+# DS4Linux 1.4.1 verification
 
 | Milestone | Ordinary tests | Scope |
 | --- | ---: | --- |
@@ -7,10 +7,11 @@
 | 1.2 | 37 | XML migration, modifier, long-press and double-tap actions |
 | 1.3 | 40 | Geometry, filtering, staged triggers, touch and steering |
 | 1.4 | 43 | DS3, paired frame merge, DualSense output bytes, DS4 USB mapping, DSU slot selection |
+| 1.4.1 | 46 | Calibrated stick noise filtering, stale update responses and tray stop during reconnect |
 
-On Ubuntu 26.10 x86-64, 14 additional checks passed on a release candidate with a wired DualShock 4 V2. The ten-second sample received 2,499 reports. The KWin script received a real focus callback. Automatic switching and restoration passed with a temporary process. Steam discovery saw 53 entries. The optional KWin helper uses [KDE scripting](https://develop.kde.org/docs/plasma/kwin/api/) and can fall back to process matching.
+On Ubuntu 26.10 x86-64, 14 additional checks passed on a release candidate with a wired DualShock 4 V2. The ten-second sample received 2,498 reports. The KWin script received a real focus callback. Automatic switching and restoration passed with a temporary process. Steam discovery saw 53 entries. The optional KWin helper uses [KDE scripting](https://develop.kde.org/docs/plasma/kwin/api/) and can fall back to process matching.
 
-The DS4 light test sent a static color, switched to Off and released the worker. No optical measurement was made. The USB replay read 30,001 reports. The release build averaged 190 ns over one million synthetic default mappings on the test machine. This measures CPU processing only.
+The DS4 light test sent a static color, switched to Off and released the worker. No optical measurement was made. The USB replay read 30,001 reports. The release build averaged 187 ns over one million synthetic default mappings on the test machine. This measures CPU processing only.
 
 The SDL2 client moved, triggered a gate and returned to neutral in both evdev layouts. A separate compatibility run using an installed older SDL2 library also passed both layouts. Virtual PS4 required disabling SDL PS4 HIDAPI for the client. No commercial game session, Proton session or Steam Input comparison was completed.
 

@@ -193,10 +193,12 @@ impl Flick {
 }
 #[test]
 fn turns() {
-    let mut m = Motion::default();
-    m.flick = true;
-    m.steering = true;
-    m.taps = [1, 2, 3, 4];
+    let m = Motion {
+        flick: true,
+        steering: true,
+        taps: [1, 2, 3, 4],
+        ..Default::default()
+    };
     assert_eq!(m.region(1000, 800), 4);
     let mut flick = Flick::default();
     let mut n = 0.;

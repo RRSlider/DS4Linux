@@ -152,11 +152,8 @@ pub fn edit(ui: &mut Ui, p: &mut Profile) {
                         Checkbox::new(&mut t.custom[i], "Custom response"),
                     );
                     if t.custom[i] {
-                        for j in 0..3 {
-                            ui.add(
-                                Slider::new(&mut t.points[i][j], 0..=100)
-                                    .text(format!("At {}%", 25 * (j + 1))),
-                            );
+                        for (j, v) in t.points[i].iter_mut().enumerate() {
+                            ui.add(Slider::new(v, 0..=100).text(format!("At {}%", 25 * (j + 1))));
                         }
                     }
                     let (r, g) =
@@ -215,7 +212,7 @@ pub fn edit(ui: &mut Ui, p: &mut Profile) {
         ),
     ] {
         ui.push_id(label,|ui|{ui.collapsing(label,|ui|{
-ComboBox::from_id_salt("shift").selected_text(if *shift==14{"Disabled"}else{SRC[*shift]}).show_ui(ui,|ui|{ui.selectable_value(shift,14,"Disabled");for i in 0..14{ui.selectable_value(shift,i,SRC[i]);}});
+ComboBox::from_id_salt("shift").selected_text(if *shift==14{"Disabled"}else{SRC[*shift]}).show_ui(ui,|ui|{ui.selectable_value(shift,14,"Disabled");for(i,name)in SRC[..14].iter().enumerate(){ui.selectable_value(shift,i,*name);}});
 ui.label("Hold the modifier for alternate bindings. The modifier itself is muted unless assigned.");
 Grid::new("layer").show(ui,|ui|{for i in 0..18{ui.label(SRC[i]);ComboBox::from_id_salt(("alt",i)).selected_text(DEST.get(layer[i]).copied().unwrap_or("Inherit")).show_ui(ui,|ui|{ui.selectable_value(&mut layer[i],DEST.len(),"Inherit");for(j,name)in DEST.iter().enumerate(){ui.selectable_value(&mut layer[i],j,*name);}});if i%2==1{ui.end_row();}}});
 });});

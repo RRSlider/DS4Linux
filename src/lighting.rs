@@ -4,7 +4,7 @@ use crate::{
 };
 use eframe::egui::*;
 use std::time::{Duration, Instant};
-type RGB = [u8; 3];
+type Rgb = [u8; 3];
 #[derive(Default, Debug, PartialEq, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     #[default]
@@ -30,12 +30,12 @@ pub enum Effect {
 #[serde(default)]
 pub struct Settings {
     pub mode: Mode,
-    low: RGB,
-    mid: RGB,
-    warning: RGB,
-    charging: RGB,
-    charged: RGB,
-    react: RGB,
+    low: Rgb,
+    mid: Rgb,
+    warning: Rgb,
+    charging: Rgb,
+    charged: Rgb,
+    react: Rgb,
     warn: u8,
     alarm: Effect,
     charge: Effect,
@@ -68,7 +68,7 @@ impl Default for Settings {
         }
     }
 }
-fn blend(a: RGB, b: RGB, v: f32) -> RGB {
+fn blend(a: Rgb, b: Rgb, v: f32) -> Rgb {
     std::array::from_fn(|i| (a[i] as f32 * (1. - v) + b[i] as f32 * v).round() as u8)
 }
 #[derive(Default, Clone, Copy)]
@@ -80,10 +80,10 @@ pub struct State {
     pub idle: f32,
     pub lag: bool,
     pub slot: usize,
-    pub action: Option<RGB>,
+    pub action: Option<Rgb>,
 }
 impl Settings {
-    pub fn color(&self, base: RGB, t: f32, s: State) -> Option<RGB> {
+    pub fn color(&self, base: Rgb, t: f32, s: State) -> Option<Rgb> {
         let wheel = || {
             let h = (t / self.period.max(1) as f32 * if self.reverse { -6. } else { 6. })
                 .rem_euclid(6.);
@@ -149,7 +149,7 @@ impl Settings {
 #[derive(Default)]
 pub struct Driver {
     light: Option<Light>,
-    last: Option<RGB>,
+    last: Option<Rgb>,
     next: Option<Instant>,
     power: Option<Instant>,
     idle: Option<Instant>,
@@ -164,12 +164,12 @@ impl Driver {
         d: &Device,
         p: &Profile,
         f: Frame,
-        now: Instant,
-        gap: Duration,
+        timing: (Instant, Duration),
         slot: usize,
-        action: Option<RGB>,
+        action: Option<Rgb>,
     ) {
         let cfg = &p.lighting;
+        let (now, gap) = timing;
         if cfg.mode == Mode::Driver {
             if self.light.is_some() || self.error.is_some() {
                 *self = Self::default()
@@ -229,7 +229,7 @@ impl Driver {
             }
         }
     }
-    pub fn last(&self) -> Option<RGB> {
+    pub fn last(&self) -> Option<Rgb> {
         self.last
     }
 }

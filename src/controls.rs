@@ -5,6 +5,7 @@ mod desktop;
 #[path = "editor.rs"]
 mod editor;
 pub struct Controls {
+    emergency: Option<std::sync::mpsc::Receiver<()>>,
     last_input: std::time::Instant,
     attached: Option<String>,
     scope: crate::scope::Scope,
@@ -72,6 +73,7 @@ impl Default for Controls {
         let prefs = editor::Preferences::load();
         Self {
             tray: None,
+            emergency: None,
             last_input: std::time::Instant::now(),
             attached: None,
             scope: Default::default(),
@@ -125,7 +127,9 @@ impl Default for Controls {
 impl Controls {
     pub fn install_tray(&mut self, ctx: &Context) {
         use ksni::blocking::TrayMethods;
-        match crate::integration::Tray(ctx.clone()).spawn() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.emergency = Some(rx);
+        match crate::integration::Tray(ctx.clone(), tx).spawn() {
             Ok(h) => self.tray = Some(h),
             Err(e) => self.notice = format!("Tray unavailable: {e}"),
         }
@@ -475,7 +479,8 @@ ui.checkbox(&mut p.join,"Join left and right Joy-Con (requires exactly one oppos
 ui.label("DualSense trigger resistance • experimental • zero disables");
 for i in 0..2{ui.add(Slider::new(&mut p.force[i],0..=100).text(["L2","R2"][i]));}
 });});
-if p.output_mode==4 {ui.label("Requires wired DS4 and access to /dev/uhid. Select evdev if unavailable.");}if p.output_mode==1 {ui.label("If SDL games miss the virtual pad, launch the game with SDL_JOYSTICK_HIDAPI_PS4=0");}
+if p.output_mode==4 {ui.label("Requires wired DS4 and access to /dev/uhid. Select evdev if unavailable.");}
+if p.output_mode==1 {ui.label("If SDL games miss the virtual pad, launch the game with SDL_JOYSTICK_HIDAPI_PS4=0");}
 ui.horizontal_wrapped(|ui|{
 if ui.add_enabled(unlocked&&center.is_some(),Button::new("Set resting centers")).on_hover_text("Leave both sticks still near center for one second").clicked(){p.center=center.unwrap()}
 if ui.add_enabled(unlocked,Button::new("Reset centers")).clicked(){p.center=[0;4]}
@@ -508,7 +513,8 @@ ui.end_row();
         } else {
             card().show(ui,|ui|{
 ui.set_min_width(ui.available_width());ui.strong("Light bar");crate::lighting::editor(ui,p,&mut self.scope.sim,unlocked);
-if let Some(w)=&self.worker{let m=w.stats.lock().unwrap();if let Some(c)=m.color{ui.label(format!("Last RGB command   {:?}",c));}if let Some(err)=&m.error{ui.label(err);}}
+if let Some(w)=&self.worker{let m=w.stats.lock().unwrap();if let Some(c)=m.color{ui.label(format!("Last RGB command   {:?}",c));}
+if let Some(err)=&m.error{ui.label(err);}}
 ui.horizontal(|ui|{
 ui.add_enabled_ui(unlocked,|ui|{ui.color_edit_button_srgb(&mut p.rgb);});
 ui.monospace(format!("#{:02X}{:02X}{:02X}",p.rgb[0],p.rgb[1],p.rgb[2]));
@@ -560,10 +566,12 @@ ui.colored_label(muted(),"Color applies for this session. Restore returns to the
 
 #[test]
 fn preview_resets_after_edit() {
-    let mut c = Controls::default();
-    c.bank = Bank {
-        list: vec![Profile::default()],
-        index: 0,
+    let mut c = Controls {
+        bank: Bank {
+            list: vec![Profile::default()],
+            index: 0,
+        },
+        ..Controls::default()
     };
     let mut f = crate::pad::Frame {
         axis: [128; 4],
@@ -606,10 +614,12 @@ fn calibration_guards() {
 #[ignore]
 fn simulated_reconnect() {
     let d = Device::open().unwrap();
-    let mut c = Controls::default();
-    c.bank = Bank {
-        list: vec![Profile::default()],
-        index: 0,
+    let mut c = Controls {
+        bank: Bank {
+            list: vec![Profile::default()],
+            index: 0,
+        },
+        ..Controls::default()
     };
     c.saved = c.bank.clone();
     let ctx = Context::default();
@@ -642,4 +652,16 @@ fn close_guard_and_preferences() {
     let s = serde_json::to_vec(&app.prefs).unwrap();
     let p: editor::Preferences = serde_json::from_slice(&s).unwrap();
     assert!(p == app.prefs);
+}
+#[test]
+fn emergency_cancels_resume() {
+    let mut c = Controls::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    c.emergency = Some(rx);
+    c.resume = Some("disconnected".into());
+    tx.send(()).unwrap();
+    let context = Context::default();
+    let _ = context.run(Default::default(), |ctx| c.chrome(ctx, None, ""));
+    assert!(c.resume.is_none());
+    assert_eq!(c.more.active(), 0);
 }

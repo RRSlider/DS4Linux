@@ -137,21 +137,21 @@ impl Filter {
     pub fn apply(&mut self, p: &Profile, mut f: Frame, now: Instant) -> Frame {
         let t = &p.tuning;
         if let Some(prev) = self.last {
-            for i in 0..15 {
+            for (i, edge) in self.edge.iter_mut().enumerate() {
                 let mask = if i == 14 { 0xff << 14 } else { 1 << i };
                 if (prev.buttons ^ f.buttons) & mask != 0 {
-                    if self.edge[i].is_some_and(|at| {
+                    if edge.is_some_and(|at| {
                         now.duration_since(at) < Duration::from_millis(t.debounce as u64)
                     }) {
                         f.buttons = (f.buttons & !mask) | (prev.buttons & mask)
                     } else {
-                        self.edge[i] = Some(now)
+                        *edge = Some(now)
                     }
                 }
             }
             for i in 0..4 {
                 if f.axis[i].abs_diff(prev.axis[i]) <= t.precise[i / 2].fuzz
-                    && f.axis[i].abs_diff(128) > 1
+                    && (f.axis[i] as i16 - 128 - p.center[i] as i16).abs() > 1
                     && !matches!(f.axis[i], 0 | 255)
                 {
                     f.axis[i] = prev.axis[i]
@@ -254,5 +254,30 @@ fn stages() {
         );
         assert_eq!(f.trigger[0], want);
         assert_eq!(f.buttons & 1, u32::from(ms == 1 || ms == 2));
+    }
+}
+#[test]
+fn calibrated_rest() {
+    let mut p = Profile {
+        center: [-8; 4],
+        zone: [0; 2],
+        ..Profile::default()
+    };
+    p.tuning.precise[0].fuzz = 6;
+    p.tuning.anti[0] = 25;
+    let mut filter = Filter::default();
+    for x in [125, 120] {
+        let f = filter.apply(
+            &p,
+            Frame {
+                axis: [x, 120, 120, 120],
+                ..Default::default()
+            },
+            Instant::now(),
+        );
+        assert_eq!(f.axis[0], x);
+        if x == 120 {
+            assert_eq!(&p.output(f)[11..13], &[0, 0]);
+        }
     }
 }

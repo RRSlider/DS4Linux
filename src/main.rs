@@ -472,9 +472,9 @@ mod tests {
             if let Some(f) = live {
                 scope.history.push(f);
             }
-            for page in 0..9 {
-                scope.controls.page = if page >= 6 { 1 } else { page };
-                scope.controls.tab = if page >= 6 { page - 4 } else { 1 };
+            for page in 0..10 {
+                scope.controls.page = if page >= 7 { 1 } else { page };
+                scope.controls.tab = if page >= 7 { page - 5 } else { 1 };
                 let out = ctx.run(RawInput::default(), |ctx| {
                     scope
                         .controls

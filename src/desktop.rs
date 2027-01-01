@@ -1,5 +1,15 @@
 use super::*;
 impl Controls {
+    fn stop_outputs(&mut self) {
+        self.resume = None;
+        self.worker = None;
+        self.active = None;
+        self.more.stop_all();
+        self.dsu = None;
+        self.light = None;
+        self.fx = None;
+        self.notice = "All outputs stopped".into();
+    }
     fn bt_stop(&mut self, d: &Device) {
         self.last_input = std::time::Instant::now();
         self.resume = None;
@@ -22,6 +32,13 @@ impl Controls {
         self.log.truncate(200);
     }
     pub fn chrome(&mut self, ctx: &Context, dev: Option<&Device>, status: &str) {
+        if self
+            .emergency
+            .as_ref()
+            .is_some_and(|r| r.try_recv().is_ok())
+        {
+            self.stop_outputs();
+        }
         if !self.allow_close
             && self.bank != self.saved
             && ctx.input(|i| i.viewport().close_requested())
@@ -101,12 +118,10 @@ impl Controls {
         let running = self.worker.is_some();
         let summary = format!(
             "{}   /   {}",
-            if dev.is_none() {
-                "Disconnected"
-            } else if dev.unwrap().bt {
-                "Bluetooth"
-            } else {
-                "USB"
+            match dev {
+                None => "Disconnected",
+                Some(d) if d.bt => "Bluetooth",
+                Some(_) => "USB",
             },
             if running {
                 MODES[self.bank.list[self.current()].output_mode]
@@ -224,12 +239,7 @@ impl Controls {
                     if (self.more.active() > 0 || self.dsu.is_some())
                         && ui.button("Stop all").clicked()
                     {
-                        self.resume = None;
-                        self.worker = None;
-                        self.active = None;
-                        self.more.stop_all();
-                        self.dsu = None;
-                        self.notice = "All outputs stopped".into();
+                        self.stop_outputs();
                     }
                     if self.bank != self.saved {
                         ui.colored_label(Color32::from_rgb(164, 89, 5), "Unsaved");
@@ -513,8 +523,10 @@ if linked{self.prefs.links.remove(&d.identity);}else{let name=self.bank.list[sel
                     }
                 });
                 if unlocked && ui.button("New profile").clicked() {
-                    let mut p = Profile::default();
-                    p.name = format!("Profile {}", self.bank.list.len() + 1);
+                    let p = Profile {
+                        name: format!("Profile {}", self.bank.list.len() + 1),
+                        ..Default::default()
+                    };
                     self.bank.list.push(p);
                 }
             }

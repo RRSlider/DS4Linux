@@ -17,22 +17,12 @@ pub struct Step {
     pub key: usize,
     pub ms: u64,
 }
-#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug, Default)]
 pub struct Trigger {
     pub modifier: Option<usize>,
     pub long: bool,
     pub double: bool,
     pub special: usize,
-}
-impl Default for Trigger {
-    fn default() -> Self {
-        Self {
-            modifier: None,
-            long: false,
-            double: false,
-            special: 0,
-        }
-    }
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Sequence {
@@ -141,6 +131,7 @@ fn press(o: &mut [i32; 19], keys: &mut u64, key: usize) {
         _ => {}
     }
 }
+type Contact = ((i32, i32), (i32, i32), Instant);
 #[derive(Default)]
 pub struct Engine {
     filter: crate::precision::Filter,
@@ -164,7 +155,7 @@ pub struct Engine {
     playing: Vec<(usize, Instant)>,
     cancelled: bool,
     excursion: i32,
-    finger: Option<((i32, i32), (i32, i32), Instant)>,
+    finger: Option<Contact>,
     pulse: Option<(usize, Instant)>,
     smooth: [f32; 2],
     time: Option<Instant>,
@@ -242,7 +233,7 @@ impl Engine {
         }
         let (mut o, mut keys) = p.mapped(input);
         for j in 0..4 {
-            let i = j / 2 ^ (p.swap as usize);
+            let i = (j / 2) ^ (p.swap as usize);
             let val = o[11 + j];
             let ms = p.tuning.snap[i];
             if ms > 0 {
@@ -468,13 +459,10 @@ pub fn editor(
             ComboBox::from_id_salt("gate")
                 .selected_text(if a.gate == 14 { "Always" } else { SRC[a.gate] })
                 .show_ui(ui, |ui| {
-                    for i in 0..15 {
-                        ui.selectable_value(
-                            &mut a.gate,
-                            i,
-                            if i == 14 { "Always" } else { SRC[i] },
-                        );
+                    for (i, name) in SRC[..14].iter().enumerate() {
+                        ui.selectable_value(&mut a.gate, i, *name);
                     }
+                    ui.selectable_value(&mut a.gate, 14, "Always");
                 });
             ui.checkbox(&mut a.invert, "Invert pitch");
         });
@@ -539,8 +527,8 @@ pub fn editor(
                     ComboBox::from_id_salt("source")
                         .selected_text(SRC[seq.source])
                         .show_ui(ui, |ui| {
-                            for j in 0..18 {
-                                ui.selectable_value(&mut seq.source, j, SRC[j]);
+                            for (j, name) in SRC.iter().enumerate() {
+                                ui.selectable_value(&mut seq.source, j, *name);
                             }
                         });
                     for (i, m) in ["Once", "Hold", "Toggle", "On release"].iter().enumerate() {
@@ -1077,8 +1065,10 @@ fn advanced() {
 }
 #[test]
 fn regression07() {
-    let mut p = Profile::default();
-    p.center = [-3, -8, -6, -7];
+    let mut p = Profile {
+        center: [-3, -8, -6, -7],
+        ..Profile::default()
+    };
     let mut f = Frame {
         axis: [125, 133, 122, 121],
         ..Default::default()

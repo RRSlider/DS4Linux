@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-pub struct Tray(pub Context);
+pub struct Tray(pub Context, pub std::sync::mpsc::Sender<()>);
 impl Tray {
     fn show(&self) {
         for cmd in [
@@ -41,6 +41,15 @@ impl ksni::Tray for Tray {
             StandardItem {
                 label: "Show DS4Linux".into(),
                 activate: Box::new(|t: &mut Self| t.show()),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Stop all outputs".into(),
+                activate: Box::new(|t: &mut Self| {
+                    let _ = t.1.send(());
+                    t.show();
+                }),
                 ..Default::default()
             }
             .into(),

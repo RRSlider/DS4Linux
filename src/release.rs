@@ -14,6 +14,8 @@ fn check() -> io::Result<String> {
         .args([
             "-q",
             "-fsS",
+            "-H",
+            "Cache-Control: no-cache",
             "--max-time",
             "10",
             "--max-filesize",
@@ -26,12 +28,26 @@ fn check() -> io::Result<String> {
     }
     let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     let tag = json["tag_name"].as_str().unwrap_or_default();
+    describe(tag, env!("CARGO_PKG_VERSION"))
+}
+fn describe(tag: &str, local: &str) -> io::Result<String> {
     let latest = version(tag).ok_or(io::Error::other("Unknown release format"))?;
-    Ok(if Some(latest) > version(env!("CARGO_PKG_VERSION")) {
-        format!("{tag} available. Open releases to download.")
-    } else {
-        format!("Up to date. Latest release is {tag}.")
+    let installed = version(local).ok_or(io::Error::other("Unknown local version"))?;
+    Ok(match latest.cmp(&installed) {
+        std::cmp::Ordering::Greater => format!("{tag} available. Open releases to download."),
+        std::cmp::Ordering::Equal => format!("Up to date. Latest release is {tag}."),
+        std::cmp::Ordering::Less => {
+            format!("Installed {local}. GitHub returned an older tag ({tag}). Check again later.")
+        }
     })
+}
+#[test]
+fn stale() {
+    assert!(describe("v1.0.0", "1.4.1").unwrap().contains("older tag"));
+    assert!(describe("v1.4.1", "1.4.1")
+        .unwrap()
+        .starts_with("Up to date"));
+    assert!(describe("v1.5.0", "1.4.1").unwrap().contains("available"));
 }
 #[derive(Default)]
 pub struct Updates(Option<thread::JoinHandle<io::Result<String>>>, String);
