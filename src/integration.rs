@@ -100,7 +100,8 @@ struct Slot {
     id: String,
     label: String,
     chosen: usize,
-    resume: Option<crate::bridge::Profile>,
+    auto: bool,
+    resume: Option<Bank>,
     worker: Option<Bridge>,
     error: String,
     active: String,
@@ -135,6 +136,14 @@ impl Slots {
         }
         self.scan = Some(Instant::now());
         for s in &mut self.slots {
+            if let (Some(b), Some(rx)) = (
+                &s.resume,
+                s.worker.as_ref().and_then(|w| w.switched.as_ref()),
+            ) {
+                if let Some(i) = rx.try_iter().last() {
+                    s.active = b.list[i].name.clone()
+                }
+            }
             if s.worker.as_ref().is_some_and(Bridge::finished) {
                 s.error = s
                     .worker
@@ -150,7 +159,7 @@ impl Slots {
             if s.worker.is_none() {
                 if let Some(p) = s.resume.clone() {
                     if let Ok(d) = Device::select(Some(&s.id)) {
-                        match Bridge::slot(&d, p, i + 1) {
+                        match Bridge::configured_slot(&d, &p, i + 1) {
                             Ok(w) => {
                                 s.worker = Some(w);
                                 s.error.clear()
@@ -206,6 +215,7 @@ impl Slots {
                         s.resume = None
                     }
                 } else {
+                    ui.checkbox(&mut s.auto, "Follow game rules");
                     ComboBox::from_id_salt(("slot", i))
                         .selected_text(&bank.list[s.chosen].name)
                         .show_ui(ui, |ui| {
@@ -218,13 +228,26 @@ impl Slots {
                         .clicked()
                     {
                         let p = bank.list[s.chosen].clone();
+                        let snapshot = if s.auto {
+                            Bank {
+                                index: s.chosen,
+                                list: bank.list.clone(),
+                            }
+                        } else {
+                            let mut fixed = p.clone();
+                            fixed.actions.game.clear();
+                            Bank {
+                                index: 0,
+                                list: vec![fixed],
+                            }
+                        };
                         match Device::select(Some(&s.id))
-                            .and_then(|d| Bridge::slot(&d, p.clone(), i + 1))
+                            .and_then(|d| Bridge::configured_slot(&d, &snapshot, i + 1))
                         {
                             Ok(w) => {
                                 s.worker = Some(w);
                                 s.error.clear();
-                                s.resume = Some(p.clone());
+                                s.resume = Some(snapshot);
                                 s.active = p.name
                             }
                             Err(e) => *notice = e.to_string(),

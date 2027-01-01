@@ -81,7 +81,7 @@ impl Controls {
                             .list
                             .iter()
                             .enumerate()
-                            .filter(|(_, p)| &p.name == target);
+                            .filter(|(_, p)| &p.link_key() == target);
                         if let Some((i, _)) = matches.next() {
                             if matches.next().is_none() {
                                 self.bank.index = i;
@@ -382,10 +382,51 @@ impl Controls {
                 ui.add_space(10.);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.readings, "Controller readings");
-let linked=self.prefs.links.get(&d.identity)==Some(&self.bank.list[self.bank.index].name);
-if ui.add_enabled(unlocked,Button::new(if linked{"Unlink profile"}else{"Link to pad"})).on_hover_text("Remember a unique saved profile name for this controller on this computer").clicked(){
-if linked{self.prefs.links.remove(&d.identity);}else{let name=self.bank.list[self.bank.index].name.clone();if self.bank.list.iter().filter(|p|p.name==name).count()==1{self.prefs.links.insert(d.identity.clone(),name);}else{self.notice="Choose a unique name before linking".into();}}
-}
+                    let p = &mut self.bank.list[self.bank.index];
+                    let linked = self.prefs.links.get(&d.identity) == Some(&p.link_key());
+                    if ui
+                        .add_enabled(
+                            unlocked,
+                            Button::new(if linked {
+                                "Unlink profile"
+                            } else {
+                                "Link to pad"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        if linked {
+                            self.prefs.links.remove(&d.identity);
+                        } else {
+                            p.ensure_id();
+                            self.prefs.links.insert(d.identity.clone(), p.link_key());
+                            self.notice = "Save all to keep the profile identifier".into();
+                        }
+                    }
+                    ui.add_enabled_ui(unlocked, |ui| {
+                        ui.menu_button("Calibration", |ui| {
+                            ui.label("This controller • stick centers and gyro bias");
+                            if ui.button("Remember current calibration").clicked() {
+                                self.prefs.calibration.insert(
+                                    d.identity.clone(),
+                                    (p.center, p.actions.bias, p.actions.roll_bias),
+                                );
+                                ui.close_menu();
+                            }
+                            if let Some(&(c, b, r)) = self.prefs.calibration.get(&d.identity) {
+                                if ui.button("Apply to selected profile").clicked() {
+                                    p.center = c;
+                                    p.actions.bias = b;
+                                    p.actions.roll_bias = r;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Forget calibration").clicked() {
+                                    self.prefs.calibration.remove(&d.identity);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                    });
                     ui.colored_label(
                         muted(),
                         if rate > 0. {
@@ -475,6 +516,21 @@ if linked{self.prefs.links.remove(&d.identity);}else{let name=self.bank.list[sel
                 }
                 ui.label("Enter executable names separated by commas. Focused X11 games take priority, then the first running match.");
                 ui.label("Choose a fallback on Controllers. Stop output to edit rules.");
+                if ui.button("Check current match").clicked() {
+                    let i = crate::actions::match_running(&self.bank.list, self.bank.index);
+                    let p = &self.bank.list[i];
+                    self.notice = format!(
+                        "{} • {} • {}",
+                        p.name,
+                        if i == self.bank.index {
+                            "fallback or matching default"
+                        } else {
+                            "matched rule"
+                        },
+                        p.actions.game
+                    );
+                }
+
                 ui.add_enabled_ui(unlocked, |ui| {
                     ui.checkbox(
                         &mut self.bank.list[idx].actions.foreground,

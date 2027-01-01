@@ -7,6 +7,7 @@ use std::{
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub calibration: std::collections::BTreeMap<String, ([i8; 4], [i16; 2], i16)>,
     pub links: std::collections::BTreeMap<String, String>,
     pub idle_bt: u16,
     pub theme: usize,
@@ -18,6 +19,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            calibration: Default::default(),
             links: Default::default(),
             idle_bt: 0,
             theme: 0,
@@ -191,7 +193,8 @@ impl Controls {
                                 Ok((p, n)) => {
                                     bank.index = bank.list.len();
                                     bank.list.push(p);
-                                    self.notice = n
+                                    self.import_notes = n;
+                                    self.notice = "XML loaded • review import details".into()
                                 }
                                 Err(e) => self.notice = e.to_string(),
                             }
@@ -199,6 +202,7 @@ impl Controls {
                         }
                         match import(path) {
                             Ok(mut p) => {
+                                p.uid.clear();
                                 p.actions.game.clear();
                                 bank.index = bank.list.len();
                                 bank.list.push(p);

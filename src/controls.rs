@@ -26,6 +26,7 @@ pub struct Controls {
     delete: Option<usize>,
     latest: crate::pad::Frame,
     filter: String,
+    import_notes: String,
     filename: String,
     closing: bool,
     allow_close: bool,
@@ -95,6 +96,7 @@ impl Default for Controls {
                 ..Default::default()
             },
             filter: String::new(),
+            import_notes: String::new(),
             filename: String::new(),
             allow_close: false,
             tab: 1,
@@ -285,6 +287,11 @@ impl Controls {
                 }
             }
         }
+        if !self.import_notes.is_empty() {
+            Window::new("Windows profile import").default_width(470.).show(ui.ctx(),|ui|{
+ui.label("Review imported values before starting. Program launches and Windows macros are skipped.");
+ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes);});if ui.button("Close report").clicked(){self.import_notes.clear();}});
+        }
         if self.recording.is_some() {
             ui.heading("Recording button combinations");
             ui.label("Release all buttons between steps. Up to 32 steps.");
@@ -410,6 +417,7 @@ impl Controls {
                     }
                     if ui.button("Duplicate").clicked() {
                         let mut p = bank.list[bank.index].clone();
+                        p.uid.clear();
                         p.actions.game.clear();
                         bank.index = bank.list.len();
                         p.name = format!("Profile {}", bank.index + 1);
@@ -418,6 +426,7 @@ impl Controls {
                     if ui.button("Reset profile").clicked() {
                         let name = bank.list[bank.index].name.clone();
                         bank.list[bank.index] = Profile {
+                            uid: bank.list[bank.index].uid.clone(),
                             name,
                             ..Default::default()
                         };

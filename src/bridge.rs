@@ -108,6 +108,8 @@ const AXES: [u16; 8] = [0, 1, 3, 4, 2, 5, 16, 17];
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Profile {
     #[serde(default)]
+    pub uid: String,
+    #[serde(default)]
     pub join: bool,
     #[serde(default)]
     pub force: [u8; 2],
@@ -139,6 +141,7 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
+            uid: String::new(),
             join: false,
             force: [0; 2],
             persistent: false,
@@ -254,6 +257,22 @@ impl Bank {
     }
 }
 impl Profile {
+    pub fn link_key(&self) -> String {
+        if self.uid.is_empty() {
+            self.name.clone()
+        } else {
+            format!("id:{}", self.uid)
+        }
+    }
+    pub fn ensure_id(&mut self) {
+        if self.uid.is_empty() {
+            self.uid = std::fs::read_to_string("/proc/sys/kernel/random/uuid")
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+        }
+    }
+
     #[cfg(test)]
     pub fn output(&self, f: Frame) -> [i32; 19] {
         self.mapped(f).0
@@ -535,7 +554,14 @@ impl Bridge {
         if let Some(msg) = bank.conflict() {
             return Err(io::Error::other(msg));
         }
-        let mut worker = Self::start(src, bank.list[bank.index].clone())?;
+        Self::configured_slot(src, bank, 0)
+    }
+    pub fn configured_slot(src: &pad::Device, bank: &Bank, slot: usize) -> io::Result<Self> {
+        let mut worker = if slot == 0 {
+            Self::start(src, bank.list[bank.index].clone())?
+        } else {
+            Self::slot(src, bank.list[bank.index].clone(), slot)?
+        };
         if bank.list.iter().any(|p| !p.actions.game.trim().is_empty()) {
             let bank = bank.clone();
             let changes = worker.changes.clone();
@@ -1142,4 +1168,13 @@ fn sdl_client() -> io::Result<()> {
     }
     fs::remove_file(exe)?;
     fs::remove_dir(dir)
+}
+
+#[test]
+fn rename_link() {
+    let mut p = Profile::default();
+    p.ensure_id();
+    let k = p.link_key();
+    p.name = "Changed".into();
+    assert_eq!(k, p.link_key());
 }
