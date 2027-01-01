@@ -1,3 +1,24 @@
+# DS4Linux 4.1.0 verification
+
+## DualSense USB haptics
+
+The first prototype wrote samples with no measurable vibration. Correcting the USB mode command enabled actuator output. With the controller resting on a surface, a separate test client sent a 420 ms weak-motor effect through the virtual Xbox pad at 35% waveform intensity. Vertical acceleration standard deviation in raw sensor units was 6.4 before, 353.1 during and 6.3 after. A repeat measured 6.2, 410.4 and 7.1. These readings are specific to this setup. The automated check logs them without a fixed threshold.
+
+The hardware checks exercised left and right pulses, busy-device fallback, release and reopening. Changing profiles now rescales cached effects from the original request and invalidates stale motor handles. Waveform generation uses playback channels three and four, leaving channels one and two silent. See the [DualSense actuator notes](https://github.com/RamazanKara/Rubylight/blob/main/docs/dualsense-haptics.md) and [Linux PlayStation driver](https://github.com/torvalds/linux/blob/master/drivers/hid/hid-playstation.c).
+
+## Local multiplayer
+
+Two wired devices supplied live reports to separate virtual Xbox outputs. A temporary test harness added scripted button and stick inputs before mapping. The games ran in an isolated desktop session with both physical models excluded through SDL_GAMECONTROLLER_IGNORE_DEVICES for those processes only.
+
+- Blobby Volley 2 accepted independent left and right jumps and simultaneous jumps. Repeating with the second slot using Crisp at 28% and face-button clicks kept playback running until the slot stopped.
+- SuperTuxKart accepted both players in split-screen at Cocoa Temple. Each kart accelerated separately, then both received throttle with opposite steering. This check covered the opening section of the race.
+
+These sessions checked input routing. Manual two-person play, native game-specific haptic tracks, latency and endurance remain untested. No Bluetooth testing was performed in this pass.
+
+## Regression tests
+
+Linux passed 86 standard and 20 opt-in tests, plus the older SDL2 client rerun. The Windows preview passed 79 standard and four opt-in tests under Wine. Wine used the existing HID output-report fallback after short light writes. Native Windows hardware remains unverified.
+
 # DS4Linux 4.0.2 controller verification
 
 ## Hardware findings

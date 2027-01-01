@@ -1,6 +1,6 @@
 [package]
 name="ds4linux"
-version="4.0.2"
+version="4.1.0"
 edition="2021"
 license="GPL-3.0-only"
 [dependencies]
@@ -15,6 +15,7 @@ debug=0
 zbus={version="5",default-features=false,features=["blocking-api","tokio"]}
 ksni={version="0.3",features=["blocking"]}
 evdev="0.13"
+alsa="0.10"
 libc="0.2"
 [target.'cfg(windows)'.dependencies]
 hidapi={version="2.6.7",default-features=false,features=["windows-native"]}

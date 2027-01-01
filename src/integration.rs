@@ -269,6 +269,19 @@ impl Slots {
                         ui.label("Reconnecting");
                     }
                     ui.label(&s.active);
+                    #[cfg(not(windows))]
+                    if let Some(w) = &s.worker {
+                        let state = w.stats.lock().unwrap();
+                        if state.waveform {
+                            ui.label("USB haptics");
+                            if ui.button("Test 300 ms").clicked() {
+                                drop(state);
+                                w.preview_wave([45, 45]);
+                            }
+                        } else if let Some(e) = &state.error {
+                            ui.label(e);
+                        }
+                    }
                     if let Some(t) = s.worker.as_ref().and_then(|w| w.stats.lock().ok()?.waiting) {
                         ui.label(format!("Reserved • disconnected {t}s"));
                     }

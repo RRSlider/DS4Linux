@@ -400,6 +400,10 @@ impl Controls {
                         }
                     }
                     4 => {
+                        #[cfg(not(windows))]
+                        if w.preview_wave(self.bank.list[self.current()].gain) {
+                            continue;
+                        }
                         if let Some(d) = dev {
                             match pulse(d, self.bank.list[self.current()].gain) {
                                 Ok(f) => self.fx = Some(f),
@@ -752,6 +756,18 @@ ui.end_row();
             card().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.strong("Rumble intensity");
+#[cfg(not(windows))]
+ui.add_enabled_ui(unlocked,|ui|{
+ ui.collapsing("DualSense • USB waveform haptics",|ui|{
+ ui.label("Converts virtual gamepad rumble and macro pulses into stereo vibrations. Uses the controller’s USB audio output exclusively while started. Zero uses regular rumble.");
+ ui.add(Slider::new(&mut p.waveform,0..=100).text("Waveform intensity").suffix("%"));
+ if p.waveform>0{
+ ui.horizontal_wrapped(|ui|{for (i,label) in ["Balanced","Crisp","Rolling"].iter().enumerate(){ui.selectable_value(&mut p.texture,i,*label);}});
+ ui.checkbox(&mut p.tactile,"Brief click on face button presses");
+ ui.label("Start Xbox or PS4 output and check PadScope. Use Pulse while started to test each actuator. Stopped profiles use conventional rumble.");
+ }
+ });
+});
                 ui.add_enabled_ui(unlocked, |ui| {
                     ui.checkbox(&mut p.swap_motors, "Reverse game and macro motors");
                     ui.add(
@@ -777,6 +793,8 @@ ui.end_row();
                         {
                             let mut gain = [0; 2];
                             gain[i] = p.gain[i];
+                            #[cfg(not(windows))]
+                            if self.worker.as_ref().is_some_and(|w|w.preview_wave(gain)){self.notice="Waveform test sent".into();return;}
                             match pulse(dev.unwrap(), gain) {
                                 Ok(fx) => {
                                     self.fx = Some(fx);

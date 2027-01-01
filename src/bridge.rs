@@ -129,6 +129,12 @@ pub struct Profile {
     pub join: bool,
     #[serde(default)]
     pub force: [u8; 2],
+    #[serde(default)]
+    pub waveform: u8,
+    #[serde(default)]
+    pub texture: usize,
+    #[serde(default)]
+    pub tactile: bool,
     #[serde(default = "start_position")]
     pub onset: [u8; 2],
     #[serde(default)]
@@ -175,6 +181,9 @@ impl Default for Profile {
             uid: String::new(),
             join: false,
             force: [0; 2],
+            waveform: 0,
+            texture: 0,
+            tactile: false,
             onset: start_position(),
             persistent: false,
             reserve: false,
@@ -304,7 +313,9 @@ impl Bank {
         }
         if b.index >= b.list.len()
             || b.list.iter().any(|p| {
-                p.force.iter().any(|&x| x > 100)
+                p.waveform > 100
+                    || p.texture > 2
+                    || p.force.iter().any(|&x| x > 100)
                     || p.curves.iter().any(|n| !(-75..=150).contains(n))
                     || p.center.iter().any(|v| v.unsigned_abs() > 24)
                     || p.output_mode > 4
@@ -660,10 +671,66 @@ fn wait_input(raw: &pad::Device, v: Option<&VirtualDevice>) -> io::Result<bool> 
     Ok(fds[1].revents & libc::POLLIN != 0)
 }
 #[cfg(not(windows))]
+struct FeedbackSlot {
+    data: FFEffectData,
+    kernel: Option<FFEffect>,
+    until: Option<Instant>,
+    original: FFEffectData,
+}
+#[cfg(not(windows))]
+fn scale_feedback(data: &mut FFEffectData, p: &Profile) {
+    if let FFEffectKind::Rumble {
+        strong_magnitude: a,
+        weak_magnitude: b,
+    } = &mut data.kind
+    {
+        if p.swap_motors {
+            std::mem::swap(a, b);
+        }
+        if p.cutoff > 0 && (data.replay.length == 0 || data.replay.length > p.cutoff) {
+            data.replay.length = p.cutoff;
+        }
+        *a = (*a as u32 * p.gain[0] as u32 / 100) as u16;
+        *b = (*b as u32 * p.gain[1] as u32 / 100) as u16;
+    }
+}
+#[cfg(not(windows))]
+fn deadline(data: FFEffectData, n: i32) -> Instant {
+    let ms = if data.replay.length == 0 {
+        5000
+    } else {
+        u32::from(data.replay.length)
+            .saturating_mul(n as u32)
+            .min(5000)
+    };
+    Instant::now() + Duration::from_millis((ms + u32::from(data.replay.delay)).into())
+}
+#[cfg(not(windows))]
+fn play_wave(w: &crate::haptics::Stream, i: usize, data: FFEffectData, count: i32) {
+    if let FFEffectKind::Rumble {
+        strong_magnitude,
+        weak_magnitude,
+    } = data.kind
+    {
+        let ms = if data.replay.length == 0 {
+            5000
+        } else {
+            u32::from(data.replay.length).saturating_mul(count as u32)
+        };
+        w.play(
+            i,
+            [strong_magnitude, weak_magnitude].map(|n| n as f32 / 65535.),
+            data.replay.delay,
+            ms,
+        );
+    }
+}
+#[cfg(not(windows))]
 fn feedback(
+    wave: Option<&crate::haptics::Stream>,
     v: &mut VirtualDevice,
     d: &mut Device,
-    slots: &mut [Option<FFEffect>; 8],
+    slots: &mut [Option<FeedbackSlot>; 8],
     p: &Profile,
 ) -> io::Result<()> {
     let events: Vec<_> = v.fetch_events()?.collect();
@@ -680,45 +747,80 @@ fn feedback(
                 let Some(i) = id.filter(|&i| i < 8) else {
                     continue;
                 };
-                let mut data = request.effect();
-                if let FFEffectKind::Rumble {
-                    strong_magnitude,
-                    weak_magnitude,
-                } = &mut data.kind
-                {
-                    if p.swap_motors {
-                        std::mem::swap(strong_magnitude, weak_magnitude);
-                    }
-                    if p.cutoff > 0 && (data.replay.length == 0 || data.replay.length > p.cutoff) {
-                        data.replay.length = p.cutoff;
-                    }
-                    let gain = p.gain;
-                    *strong_magnitude = (*strong_magnitude as u32 * gain[0] as u32 / 100) as u16;
-                    *weak_magnitude = (*weak_magnitude as u32 * gain[1] as u32 / 100) as u16;
-                    let result = if let Some(effect) = slots[i].as_mut() {
-                        effect.update(data)
+                let original = request.effect();
+                let mut data = original;
+                if matches!(data.kind, FFEffectKind::Rumble { .. }) {
+                    scale_feedback(&mut data, p);
+                    let until = slots[i]
+                        .as_ref()
+                        .and_then(|s| s.until)
+                        .filter(|t| Instant::now() < *t);
+                    let kernel = if wave.is_none() {
+                        if let Some(e) = slots[i].as_mut().and_then(|s| s.kernel.as_mut()) {
+                            if e.update(data).is_err() {
+                                continue;
+                            }
+                            slots[i].as_mut().unwrap().kernel.take()
+                        } else {
+                            let Ok(e) = d.upload_ff_effect(data) else {
+                                continue;
+                            };
+                            Some(e)
+                        }
                     } else {
-                        d.upload_ff_effect(data).map(|eff| slots[i] = Some(eff))
+                        None
                     };
-                    if result.is_ok() {
-                        request.set_effect_id(i as i16);
-                        request.set_retval(0)
+                    slots[i] = Some(FeedbackSlot {
+                        data,
+                        kernel,
+                        until: until.map(|_| deadline(data, 1)),
+                        original,
+                    });
+                    if let Some(w) = wave.filter(|_| until.is_some()) {
+                        play_wave(w, i, data, 1);
                     }
+                    request.set_effect_id(i as i16);
+                    request.set_retval(0)
                 }
             }
             EventSummary::UInput(ev, UInputCode::UI_FF_ERASE, ..) => {
                 let mut req = v.process_ff_erase(ev)?;
                 if let Some(slot) = slots.get_mut(req.effect_id() as usize) {
+                    if let Some(w) = wave {
+                        w.stop(req.effect_id() as usize);
+                    }
                     *slot = None;
                     req.set_retval(0)
                 }
             }
             EventSummary::ForceFeedback(_, id, n) => {
                 if let Some(Some(effect)) = slots.get_mut(id.0 as usize) {
-                    if n > 0 {
-                        effect.play(if p.cutoff > 0 { 1 } else { n })?
+                    let count = if p.cutoff > 0 { 1 } else { n };
+                    effect.until = if n > 0 {
+                        Some(deadline(effect.data, count))
                     } else {
-                        effect.stop()?
+                        None
+                    };
+                    if let Some(w) = wave {
+                        if n > 0 {
+                            play_wave(
+                                w,
+                                id.0 as usize,
+                                effect.data,
+                                if p.cutoff > 0 { 1 } else { n },
+                            );
+                        } else {
+                            w.stop(id.0 as usize);
+                        }
+                    } else if n > 0 {
+                        if effect.kernel.is_none() {
+                            effect.kernel = Some(d.upload_ff_effect(effect.data)?);
+                        }
+                        if let Some(e) = effect.kernel.as_mut() {
+                            e.play(if p.cutoff > 0 { 1 } else { n })?;
+                        }
+                    } else if let Some(e) = effect.kernel.as_mut() {
+                        e.stop()?;
                     }
                 }
             }
@@ -832,8 +934,10 @@ impl Bridge {
             .name("ds4linux-input".into())
             .spawn(move || {
                 let mut p = p;
+                let mut haptic = crate::haptics::Driver::default();
+                haptic.configure(&raw, &p);
                 let mut engine = crate::actions::Engine::default();
-                let mut slots = std::array::from_fn(|_| None);
+                let mut slots: [Option<FeedbackSlot>; 8] = std::array::from_fn(|_| None);
                 let mut reader = None;
                 let mut check = Instant::now();
                 let mut macro_fx = None;
@@ -847,12 +951,20 @@ impl Bridge {
                         } else {
                             aux.configure(&next)?
                         }
-                        if next.gain != p.gain
+                        if next.waveform != p.waveform
+                            || next.texture != p.texture
+                            || next.gain != p.gain
                             || next.cutoff != p.cutoff
                             || next.swap_motors != p.swap_motors
                         {
                             for e in slots.iter_mut().flatten() {
-                                let _: io::Result<()> = FFEffect::stop(e);
+                                e.until = None;
+                                e.data = e.original;
+                                scale_feedback(&mut e.data, &next);
+                                if let Some(fx) = e.kernel.as_mut() {
+                                    let _ = fx.stop();
+                                }
+                                e.kernel = None;
                             }
                         }
                         if next.output_mode != p.output_mode {
@@ -890,9 +1002,12 @@ impl Bridge {
                         if let Ok(mut m) = meter.lock() {
                             m.mapped = [0; 19];
                             m.gyro = None;
+                            m.waveform = false;
+                            m.test_wave = None;
                             m.readback = None;
                         }
                         p = next;
+                        haptic.configure(&raw, &p);
                     }
                     for _ in 0..32 {
                         let f = match raw.next() {
@@ -911,6 +1026,7 @@ impl Bridge {
                                 slots = std::array::from_fn(|_| None);
                                 drop(macro_fx.take());
                                 drop(resistance.take());
+                                haptic = Default::default();
                                 let id = raw.identity.clone();
                                 let pid = raw.pid;
                                 drop(raw);
@@ -926,6 +1042,8 @@ impl Bridge {
                                     if let Ok(mut m) = meter.try_lock() {
                                         m.waiting = Some(wait.elapsed().as_secs());
                                         m.gyro = None;
+                                        m.waveform = false;
+                                        m.test_wave = None;
                                         m.color = None;
                                         m.readback = None;
                                         m.mapped = [0; 19];
@@ -948,6 +1066,7 @@ impl Bridge {
                                             resistance = crate::hardware::Resistance::set(
                                                 &raw, p.force, p.onset,
                                             )?;
+                                            haptic.configure(&raw, &p);
                                             meter.lock().unwrap().waiting = None;
                                             last = Instant::now();
                                             break;
@@ -972,11 +1091,16 @@ impl Bridge {
                                 None
                             }
                         });
+                        haptic.tick(f.buttons, &p);
                         lights.tick(&raw, &p, f, (now, gap), slot, color);
                         if let Ok(mut m) = meter.try_lock() {
                             m.add(gap.as_micros() as u64);
                             m.color = lights.last();
-                            m.error = lights.error.clone();
+                            m.error = lights.error.clone().or_else(|| haptic.error.clone());
+                            m.waveform = haptic.stream.is_some();
+                            if let (Some(w), Some(g)) = (&haptic.stream, m.test_wave.take()) {
+                                w.play(9, g.map(|x| x as f32 / 100.), 0, 300);
+                            }
                         }
                         if p.output_mode == 3 {
                             continue;
@@ -990,14 +1114,26 @@ impl Bridge {
                                 *n = (*n as u16 * p.gain[i] as u16 / 100) as u8;
                             }
                             drop(macro_fx.take());
-                            macro_fx = pulse_for(
-                                &raw,
-                                levels,
-                                if p.cutoff > 0 { ms.min(p.cutoff) } else { ms },
-                            )
-                            .ok();
+                            if let Some(w) = &haptic.stream {
+                                w.play(
+                                    8,
+                                    levels.map(|l| l as f32 / 100.),
+                                    0,
+                                    u32::from(if p.cutoff > 0 { ms.min(p.cutoff) } else { ms }),
+                                );
+                            } else {
+                                macro_fx = pulse_for(
+                                    &raw,
+                                    levels,
+                                    if p.cutoff > 0 { ms.min(p.cutoff) } else { ms },
+                                )
+                                .ok();
+                            }
                         }
                         if !engine.vibrating {
+                            if let Some(w) = &haptic.stream {
+                                w.stop(8);
+                            }
                             drop(macro_fx.take());
                         }
                         for &action in &engine.events {
@@ -1020,7 +1156,7 @@ impl Bridge {
                     let feedback_ready = wait_input(&raw, v.as_ref())?;
                     if let Some(dev) = v.as_mut() {
                         if feedback_ready {
-                            feedback(dev, &mut d, &mut slots, &p)?;
+                            feedback(haptic.stream.as_ref(), dev, &mut d, &mut slots, &p)?;
                         }
                         if check.elapsed() >= Duration::from_millis(100) {
                             check = Instant::now();
@@ -1048,6 +1184,15 @@ impl Bridge {
             stop,
             handle: Some(handle),
         })
+    }
+    #[cfg(not(windows))]
+    pub fn preview_wave(&self, gain: [u8; 2]) -> bool {
+        let mut m = self.stats.lock().unwrap();
+        if !m.waveform {
+            return false;
+        }
+        m.test_wave = Some(gain);
+        true
     }
     pub fn finished(&self) -> bool {
         self.handle.as_ref().unwrap().is_finished()
@@ -1714,4 +1859,84 @@ fn mixed_usb_pair() -> io::Result<()> {
     thread::sleep(Duration::from_millis(500));
     assert!(right.stats.lock().unwrap().n > n + 60);
     right.end()
+}
+
+#[cfg(all(test, not(windows)))]
+#[test]
+#[ignore]
+fn game_waveform() -> io::Result<()> {
+    let mut d = pad::Device::open()?;
+    if d.pid != 0xce6 {
+        let Ok(other) = pad::Device::matching(|id| id != d.identity) else {
+            return Ok(());
+        };
+        d = other;
+    }
+    if d.pid != 0xce6 || d.bt {
+        return Ok(());
+    }
+    let p = Profile {
+        waveform: 35,
+        gain: [100, 100],
+        ..Default::default()
+    };
+    let mut worker = Bridge::slot(&d, p.clone(), 1)?;
+    thread::sleep(Duration::from_millis(450));
+    let (_, mut game) = evdev::enumerate()
+        .find(|(_, d)| d.name() == Some("DS4Linux Xbox 360 Controller"))
+        .ok_or(io::Error::other("No virtual Xbox pad"))?;
+    let sample = || -> io::Result<f32> {
+        let mut x = pad::Device::select(Some(&d.identity))?;
+        let mut values = Vec::new();
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(220) {
+            if let Some(f) = x.next()? {
+                values.push(f.motion[5] as f32);
+            } else {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert!(values.len() > 20);
+        let avg = values.iter().sum::<f32>() / values.len() as f32;
+        Ok((values.iter().map(|n| (n - avg).powi(2)).sum::<f32>() / values.len() as f32).sqrt())
+    };
+    assert!(worker.stats.lock().unwrap().waveform);
+    let data = FFEffectData {
+        direction: 0,
+        trigger: FFTrigger::default(),
+        replay: FFReplay {
+            length: 420,
+            delay: 0,
+        },
+        kind: FFEffectKind::Rumble {
+            strong_magnitude: 0,
+            weak_magnitude: 54000,
+        },
+    };
+    let mut fx = game.upload_ff_effect(data)?;
+    let before = sample()?;
+    fx.play(1)?;
+    thread::sleep(Duration::from_millis(80));
+    let during = sample()?;
+    fx.stop()?;
+    thread::sleep(Duration::from_millis(150));
+    let after = sample()?;
+    println!("game FF vertical acceleration deviation {before:.1} -> {during:.1} -> {after:.1}");
+    worker
+        .changes
+        .send(Profile {
+            gain: [0; 2],
+            ..Default::default()
+        })
+        .unwrap();
+    thread::sleep(Duration::from_millis(180));
+    assert!(!worker.stats.lock().unwrap().waveform);
+    fx.play(1)?;
+    thread::sleep(Duration::from_millis(70));
+    fx.stop()?;
+    worker.changes.send(p).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    assert!(worker.stats.lock().unwrap().waveform);
+    drop(fx);
+    worker.end()
 }

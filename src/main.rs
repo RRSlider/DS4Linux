@@ -9,6 +9,8 @@ mod dsu;
 mod extended;
 #[cfg_attr(windows, path = "win_games.rs")]
 mod games;
+#[cfg(not(windows))]
+mod haptics;
 mod hardware;
 mod integration;
 mod lighting;

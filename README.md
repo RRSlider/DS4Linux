@@ -1,4 +1,4 @@
-# DS4Linux 4.0.2
+# DS4Linux 4.1.0
 
 **Windows x64 preview** — see [Windows setup and limitations](WINDOWS.md). The rest of this guide covers Linux.
 
@@ -11,6 +11,14 @@ A Rust controller monitor and remapper for Linux. The primary test device is a w
 Download the [latest release](https://github.com/RRSlider/DS4Linux/releases/latest). The x86-64 binaries require glibc 2.39 or later, a graphical session and OpenGL. For Debian-based distributions open the .deb in your package manager. Alternatively extract the tarball and run `./ds4linux` from its folder. Older systems can try building from source. Check downloaded files with `sha256sum -c SHA256SUMS --ignore-missing` alongside the checksum file.
 
 Run as your desktop user. Device permissions depend on the distribution. The packages do not change permissions, start a service or enable login launch. Monitoring needs controller hidraw read access. Virtual devices require writable /dev/uinput and access to the gamepad event device. Check the Log if Start fails.
+
+## DualSense waveform haptics in 4.1.0
+
+On Linux, connect a standard DualSense by USB. Open **Profiles → Light bar & rumble → DualSense • USB waveform haptics**. Start around 25% intensity. Balanced gives a steady vibration, Crisp emphasizes the start of a hit and Rolling varies its strength. Enable the optional face-button click for a short tap even in games without rumble.
+
+Assign the profile to the DualSense and start Xbox or PS4 output. Check PadScope and use Pulse. For player two, check **Output Slots** for USB haptics and use the slot test. Game rumble and macro pulses drive separate left and right waveforms. Each waveform lasts at most five seconds. This is a conversion of standard rumble, without game-specific DualSense audio effects.
+
+The experimental feature defaults to zero (ordinary rumble). While active it reserves the controller's ALSA playback device, so avoid using the controller as a headset output. Stop the slot to release it. If it is busy, DS4Linux reports the problem and falls back to rumble. Free the device and restart the slot to retry. No default sound settings change. Monitor Only leaves the device alone. Bluetooth, Edge and Windows do not use waveform output.
 
 ## DualSense on Linux in 4.0.2
 
@@ -114,7 +122,7 @@ Settings offers a manual GitHub release check through curl. Updates are installe
 
 ## Build and test
 
-Use stable Rust with a system linker, desktop libraries and OpenGL.
+Use stable Rust with a system linker, desktop libraries, OpenGL, pkg-config and ALSA development headers (libasound2-dev on Ubuntu). The Linux binary needs libasound.so.2.
 
 ```sh
 cargo test --locked
@@ -122,7 +130,7 @@ cargo build --release --locked
 ./target/release/ds4linux
 ```
 
-The optional suite also expects SDL2 development headers, a C compiler, Steam manifests, KDE with qdbus6, curl and network access for the release check. With a single wired DS4 V2, close games and stop output first. These additional tests create virtual devices, briefly grab the gamepad, change RGB, pulse the motors and transmit virtual trigger values.
+The optional suite also expects SDL2 development headers, a C compiler, Steam manifests, KDE with qdbus6, curl and network access for the release check. Connect a wired DS4 V2 and a standard USB DualSense. Close games, free the DualSense audio output and stop virtual outputs first. These additional tests create virtual devices, briefly grab the gamepad, change RGB, pulse the motors and transmit virtual trigger values.
 
 ```sh
 cargo test --locked -- --ignored --test-threads=1 --nocapture

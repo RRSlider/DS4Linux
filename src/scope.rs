@@ -11,6 +11,10 @@ pub struct Live {
     pub gyro: Option<bool>,
     pub color: Option<[u8; 3]>,
     pub error: Option<String>,
+    #[cfg(not(windows))]
+    pub waveform: bool,
+    #[cfg(not(windows))]
+    pub test_wave: Option<[u8; 2]>,
     pub n: u64,
     pub gaps: VecDeque<u64>,
 }
@@ -129,6 +133,13 @@ ui.label(&self.message);});
         }
         if let Some(w) = w {
             let v = w.stats.lock().unwrap().clone();
+            #[cfg(not(windows))]
+            if v.waveform {
+                ui.label("USB waveform haptics active");
+            }
+            if let Some(error) = &v.error {
+                ui.label(error);
+            }
             if let Some(g) = v.gyro {
                 ui.label(if g {
                     "Session gyro enabled"
