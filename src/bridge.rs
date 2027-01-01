@@ -203,6 +203,19 @@ pub struct Bank {
     pub index: usize,
 }
 impl Bank {
+    pub fn named_target(&self, name: &str) -> Option<usize> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let mut found = self
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.name.trim() == name);
+        let (idx, _) = found.next()?;
+        found.next().is_none().then_some(idx)
+    }
     pub fn rules_for(&self, slot: usize) -> Self {
         let mut b = self.clone();
         for p in &mut b.list {

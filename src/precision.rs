@@ -235,9 +235,13 @@ impl Filter {
                 Stage::Hip => {
                     if raw <= t.trigger_min[i] {
                         self.start[i] = None
-                    } else if raw < t.trigger_max[i]
-                        && now.duration_since(*self.start[i].get_or_insert(now))
-                            < Duration::from_millis(opt.delay as u64)
+                    } else if raw >= t.trigger_max[i] {
+                        self.start[i] = Some(
+                            now.checked_sub(Duration::from_millis(opt.delay.into()))
+                                .unwrap_or(now),
+                        );
+                    } else if now.duration_since(*self.start[i].get_or_insert(now))
+                        < Duration::from_millis(opt.delay as u64)
                     {
                         f.trigger[i] = 0;
                     }

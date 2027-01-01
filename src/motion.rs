@@ -19,6 +19,7 @@ pub struct Motion {
     pub exit: u16,
     pub adaptive: bool,
     pub trackball: bool,
+    pub finish_swipe: bool,
     pub steer_right: bool,
     pub trim: i16,
     pub damping: u8,
@@ -54,6 +55,7 @@ impl Default for Motion {
             exit: 18000,
             adaptive: false,
             trackball: false,
+            finish_swipe: false,
             steer_right: false,
             trim: 0,
             damping: 0,
@@ -126,7 +128,7 @@ ui.collapsing("Gyro swipes • active while aiming",|ui|{ui.add(Slider::new(&mut
 ui.collapsing("Touchpad mouse response",|ui|{
 ui.add(Slider::new(&mut self.touch_scale,1..=300).text("Sensitivity").suffix("%"));ui.add(Slider::new(&mut self.rotation,-180..=180).text("Rotation").suffix("°"));ui.add(Slider::new(&mut self.jitter,0..=12).text("Ignore movement up to"));ui.add(Slider::new(&mut self.friction,1..=80).text("Trackball friction"));
 ui.checkbox(&mut self.invert_touch[0],"Invert horizontal");ui.checkbox(&mut self.invert_touch[1],"Invert vertical");ui.checkbox(&mut self.drag,"Tap then touch again within 300 ms to drag");});
-ui.checkbox(&mut self.trackball, "Touchpad trackball momentum");
+ui.checkbox(&mut self.finish_swipe,"Finish 90 ms gyro swipes after releasing aim"); ui.checkbox(&mut self.trackball, "Touchpad trackball momentum");
             ui.checkbox(&mut self.left, "Aim with left stick");
             ui.checkbox(&mut self.adaptive, "Reduce smoothing during fast turns");
             ComboBox::from_id_salt("second gate").selected_text(if self.second_gate==14{"No second button"}else{crate::bridge::SRC[self.second_gate]}).show_ui(ui,|ui|{ui.selectable_value(&mut self.second_gate,14,"No second button");for (i,k) in crate::bridge::SRC[..14].iter().enumerate(){ui.selectable_value(&mut self.second_gate,i,*k);}});

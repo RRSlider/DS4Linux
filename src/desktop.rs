@@ -2,6 +2,7 @@ use super::*;
 impl Controls {
     pub(super) fn stop_outputs(&mut self) {
         self.preview_profile = None;
+        self.restore_at = None;
         self.resume = None;
         self.worker = None;
         self.active = None;
@@ -680,7 +681,12 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
                         .add_enabled(dev.is_some(), Button::new("Start DSU"))
                         .clicked()
                     {
-                        match crate::dsu::Stream::open(dev.unwrap(), self.port, self.dsu_all) {
+                        match crate::dsu::Stream::open(
+                            dev.unwrap(),
+                            self.port,
+                            self.dsu_all,
+                            self.prefs.dsu_windows,
+                        ) {
                             Ok(s) => self.dsu = Some(s),
                             Err(e) => self.notice = e.to_string(),
                         }
@@ -688,6 +694,7 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
                     ui.label("DSU • 127.0.0.1");
                     ui.add_enabled_ui(self.dsu.is_none(), |ui| {
                         ui.add(DragValue::new(&mut self.port).range(1024..=65535));
+                        ui.checkbox(&mut self.prefs.dsu_windows, "DS4Windows motion axes");
                         ui.checkbox(&mut self.dsu_all, "Share all connected pads (up to 4)");
                     });
                 });

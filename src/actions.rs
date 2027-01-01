@@ -52,6 +52,10 @@ pub struct Actions {
     pub motion: crate::motion::Motion,
     pub game: String,
     #[serde(default)]
+    pub temporary: String,
+    #[serde(default)]
+    pub seconds: u16,
+    #[serde(default)]
     pub player: u8,
     #[serde(default)]
     pub foreground: bool,
@@ -82,6 +86,8 @@ impl Default for Actions {
             overlap: false,
             foreground: false,
             game: String::new(),
+            temporary: String::new(),
+            seconds: 10,
             player: 0,
             motion: Default::default(),
             gyro: false,
@@ -111,7 +117,7 @@ impl Actions {
                 s.mode <= 3
                     && s.source < 18
                     && s.trigger.modifier.is_none_or(|i| i < 18 && i != s.source)
-                    && s.trigger.special <= 7
+                    && s.trigger.special <= 8
                     && s.steps.len() <= 128
                     && s.steps.iter().all(|k| {
                         k.rumble.iter().all(|&v| v <= 100)
@@ -172,6 +178,7 @@ pub struct Engine {
     scroll: Option<i32>,
     travel: i32,
     drift: [f32; 2],
+    velocity: [f32; 2],
     consumed: [bool; 16],
     pressed: [Option<Instant>; 16],
     tapped: [Option<Instant>; 16],
@@ -406,7 +413,15 @@ impl Engine {
             }
         } else {
             self.swiped = [false; 2];
-            self.swipe_pulse = [None; 2];
+            if a.motion.finish_swipe {
+                for &(k, end) in self.swipe_pulse.iter().flatten() {
+                    if now < end {
+                        press(&mut o, &mut keys, k);
+                    }
+                }
+            } else {
+                self.swipe_pulse = [None; 2];
+            }
             self.smooth = [0.; 2]
         }
         if a.pointer == 3 && a.motion.drag {
@@ -500,6 +515,7 @@ impl Engine {
                 self.travel %= 55;
             }
             self.drift = [0.; 2];
+            self.velocity = [0.; 2];
         } else {
             self.scroll = None;
             self.travel = 0;
@@ -529,11 +545,14 @@ impl Engine {
                             0.006
                         };
                 }
+                self.velocity = self.drift.map(|n| n / dt);
             } else if f.touch[0].is_none() && a.motion.trackball {
-                for v in &mut self.drift {
-                    *v *= (-dt * a.motion.friction as f32).exp();
-                }
+                let k = a.motion.friction.max(1) as f32;
+                let decay = (-dt * k).exp();
+                self.drift = self.velocity.map(|v| v * (1. - decay) / k);
+                self.velocity = self.velocity.map(|v| v * decay);
             } else {
+                self.velocity = [0.; 2];
                 self.drift = [0.; 2];
             }
             for i in 0..2 {
@@ -629,6 +648,10 @@ pub fn editor(
         ui.label("Leave the pad still for one second before sampling. Save all to keep the bias.");
         ui.separator();
         ui.strong("Touchpad gestures");
+        if a.pointer >= 3 {
+            ui.label("This touch mode takes over taps and swipes. Select Off, Gyro or Right stick to enable gestures.");
+            return;
+        }
         Grid::new("gestures").show(ui, |ui| {
             for (i, s) in [
                 "Left tap",
@@ -719,6 +742,7 @@ pub fn editor(
                         "Stop all outputs",
                         "Previous profile",
                         "Return to fallback",
+                        "Timed profile",
                     ];
                     ComboBox::from_id_salt("special")
                         .selected_text(special[seq.trigger.special])
@@ -728,6 +752,11 @@ pub fn editor(
                             }
                         });
                 });
+                if seq.trigger.special == 8 {
+                    ui.label("Primary player • shared destination for timed shortcuts");
+                    ui.text_edit_singleline(&mut a.temporary);
+                    ui.add(Slider::new(&mut a.seconds, 1..=600).text("Return after seconds"));
+                }
                 if seq.trigger.special != 0 {
                     ui.label("Special action replaces the sequence.");
                     return;
@@ -1738,5 +1767,42 @@ fn session_toggle() {
             t + Duration::from_millis(i as u64 * 4),
         );
         assert_eq!(o[13] != 0, matches!(i, 2 | 3));
+    }
+}
+
+#[test]
+fn momentum_and_hip() {
+    let t = Instant::now();
+    let mut p = Profile::default();
+    p.actions.pointer = 3;
+    p.actions.motion.trackball = true;
+    p.tuning.precise[0].stage = crate::precision::Stage::Hip;
+    for hz in [2, 4, 8, 16] {
+        let mut e = Engine::default();
+        let mut sum = 0;
+        for ms in (0..=160).step_by(4) {
+            e.process(
+                &p,
+                Frame {
+                    touch: [Some((200 + ms, 300)), None],
+                    trigger: [255, 0],
+                    ..Default::default()
+                },
+                t + Duration::from_millis(ms.into()),
+            );
+        }
+        for ms in (164..564).step_by(hz) {
+            let o = e.process(
+                &p,
+                Frame {
+                    trigger: [120, 0],
+                    ..Default::default()
+                },
+                t + Duration::from_millis(ms),
+            );
+            assert_eq!(o[15], 120);
+            sum += e.delta[0];
+        }
+        assert!((32..=35).contains(&sum), "{sum}");
     }
 }

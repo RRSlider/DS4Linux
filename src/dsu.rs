@@ -29,7 +29,7 @@ fn seal(b: &mut [u8]) {
     let h = crc32fast::hash(b);
     b[8..12].copy_from_slice(&h.to_le_bytes())
 }
-fn data(f: Frame, bt: bool, n: u32, us: u64) -> Vec<u8> {
+fn data(f: Frame, bt: bool, n: u32, us: u64, windows: bool) -> Vec<u8> {
     let mut b = header(0x100002, 100, bt);
     b[31] = 1;
     b[32..36].copy_from_slice(&n.to_le_bytes());
@@ -74,6 +74,11 @@ fn data(f: Frame, bt: bool, n: u32, us: u64) -> Vec<u8> {
                 } else {
                     16.
                 };
+            let v = if windows && matches!(i, 0 | 1 | 4 | 5) {
+                -v
+            } else {
+                v
+            };
             b[76 + i * 4..80 + i * 4].copy_from_slice(&v.to_le_bytes());
         }
     }
@@ -93,7 +98,7 @@ impl Server {
             clients: vec![],
         })
     }
-    fn receive(&mut self, pads: &[bool]) {
+    fn receive(&mut self, pads: &[bool], online: &[bool; 4]) {
         self.clients
             .retain(|(_, _, time)| time.elapsed() < Duration::from_secs(5));
         for _ in 0..16 {
@@ -133,7 +138,7 @@ impl Server {
                             let mut reply = header(msg, 32, pads.get(i).copied().unwrap_or(false));
                             reply[20] = i as u8;
                             reply[29] = i as u8 + 1;
-                            if i >= pads.len() {
+                            if i >= pads.len() || !online[i] {
                                 reply[21..32].fill(0);
                             }
                             seal(&mut reply);
@@ -172,9 +177,9 @@ pub struct Stream {
 impl Stream {
     #[cfg(test)]
     pub fn start(d: &Device) -> io::Result<Self> {
-        Self::open(d, 26760, false)
+        Self::open(d, 26760, false, false)
     }
-    pub fn open(d: &Device, port: u16, all: bool) -> io::Result<Self> {
+    pub fn open(d: &Device, port: u16, all: bool, windows: bool) -> io::Result<Self> {
         let mut inputs = vec![Device::select(Some(&d.identity))?];
         while all && inputs.len() < 4 {
             let Ok(d) = Device::matching(|id| !inputs.iter().any(|x| x.identity == id)) else {
@@ -188,17 +193,26 @@ impl Stream {
         let worker = thread::spawn(move || {
             let start = Instant::now();
             let mut counts = [0u32; 4];
+            let mut online = [true; 4];
             while let Err(mpsc::TryRecvError::Empty) = rx.try_recv() {
-                server.receive(&pads);
+                server.receive(&pads, &online);
                 let mut busy = false;
                 for (i, src) in inputs.iter_mut().enumerate() {
+                    if !online[i] {
+                        continue;
+                    }
                     match src.next() {
                         Ok(Some(f)) => {
                             busy = true;
                             counts[i] = counts[i].wrapping_add(1);
                             if server.clients.iter().any(|(_, k, _)| *k == i) {
-                                let mut packet =
-                                    data(f, src.bt, counts[i], start.elapsed().as_micros() as u64);
+                                let mut packet = data(
+                                    f,
+                                    src.bt,
+                                    counts[i],
+                                    start.elapsed().as_micros() as u64,
+                                    windows,
+                                );
                                 packet[20] = i as u8;
                                 packet[29] = 1 + i as u8;
                                 seal(&mut packet);
@@ -210,7 +224,12 @@ impl Stream {
                             }
                         }
                         Ok(None) => {}
-                        Err(_) => return,
+                        Err(_) => {
+                            online[i] = false;
+                            if !online[..pads.len()].contains(&true) {
+                                return;
+                            }
+                        }
                     }
                 }
                 if !busy {
@@ -252,7 +271,7 @@ fn localhost() {
         client
             .send_to(&q, server.sock.local_addr().unwrap())
             .unwrap();
-        server.receive(&[false]);
+        server.receive(&[false], &[true; 4]);
         if msg != 0x100002 {
             let mut b = [0; 100];
             let n = client.recv(&mut b).unwrap();
@@ -272,6 +291,7 @@ fn localhost() {
         false,
         7,
         540,
+        false,
     );
     assert_eq!(b[37], 64);
     assert_eq!(b[49], 255);
@@ -318,8 +338,30 @@ fn second_slot() -> io::Result<()> {
     b[21] = 1;
     seal(&mut b);
     c.send_to(&b, s.sock.local_addr()?)?;
-    s.receive(&[false, true]);
+    s.receive(&[false, true], &[true; 4]);
     assert_eq!(s.clients.len(), 1);
     assert_eq!(s.clients[0].1, 1);
     Ok(())
+}
+
+#[test]
+fn coordinate_modes() {
+    for (w, expect) in [
+        (false, [1., 0.5, -0.25, 1., 2., 3.]),
+        (true, [-1., -0.5, -0.25, 1., -2., -3.]),
+    ] {
+        let b = data(
+            Frame {
+                motion: [16, 32, 48, 8192, 4096, 2048],
+                ..Default::default()
+            },
+            false,
+            1,
+            1000,
+            w,
+        );
+        for (v, x) in b[76..100].as_chunks::<4>().0.iter().zip(expect) {
+            assert_eq!(f32::from_le_bytes(*v), x);
+        }
+    }
 }

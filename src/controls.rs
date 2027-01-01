@@ -47,6 +47,7 @@ pub struct Controls {
     preview_profile: Option<Profile>,
     values: [i32; 19],
     active: Option<usize>,
+    restore_at: Option<(std::time::Instant, usize)>,
     pub resume: Option<String>,
     axes: std::collections::VecDeque<[u8; 4]>,
     samples: std::collections::VecDeque<[i16; 3]>,
@@ -147,6 +148,7 @@ impl Default for Controls {
             preview_profile: None,
             values: [0; 19],
             active: None,
+            restore_at: None,
             resume: None,
             axes: Default::default(),
             samples: Default::default(),
@@ -277,7 +279,10 @@ impl Controls {
         self.bank.list[self.current()].zone[i] as f32
     }
     pub fn disconnect(&mut self) {
-        self.dsu = None;
+        if !self.dsu_all {
+            self.dsu = None;
+        }
+        self.restore_at = None;
         let p = &self.bank.list[self.current()];
         if !p.persistent || p.output_mode > 1 || p.join {
             self.worker = None;
@@ -311,6 +316,7 @@ impl Controls {
         }
         if let Some(rx) = self.worker.as_ref().and_then(|w| w.switched.as_ref()) {
             for next in rx.try_iter() {
+                self.restore_at = None;
                 self.active = Some(next)
             }
         }
@@ -320,6 +326,27 @@ impl Controls {
             .is_some_and(|rx| rx.try_recv().is_ok());
         if cycle && self.worker.is_none() {
             self.notice = "Start primary output before cycling profiles".into();
+        }
+        if self.worker.is_none() {
+            self.restore_at = None;
+        }
+        if let Some((end, idx)) = self.restore_at {
+            if std::time::Instant::now() >= end {
+                self.restore_at = None;
+                if let (Some(w), Some(p)) = (&self.worker, self.bank.list.get(idx)) {
+                    if w.changes.send(p.clone()).is_ok() {
+                        self.active = Some(idx);
+                        self.notice = format!("Returned to {}", p.name);
+                    }
+                }
+            } else {
+                ui.label(format!(
+                    "Temporary profile • {} s remaining",
+                    end.saturating_duration_since(std::time::Instant::now())
+                        .as_secs()
+                        + 1
+                ));
+            }
         }
         let mut halt = false;
         if let Some(w) = self.worker.as_ref() {
@@ -331,7 +358,27 @@ impl Controls {
                         halt = true;
                         break;
                     }
+                    8 => {
+                        let i = self.current();
+                        let a = &self.bank.list[i].actions;
+                        if let Some(next) = self.bank.named_target(&a.temporary) {
+                            if w.changes.send(self.bank.list[next].clone()).is_ok() {
+                                self.restore_at = Some((
+                                    std::time::Instant::now()
+                                        + std::time::Duration::from_secs(
+                                            a.seconds.clamp(1, 600).into(),
+                                        ),
+                                    self.restore_at.map_or(i, |r| r.1),
+                                ));
+                                self.active = Some(next);
+                            }
+                        } else {
+                            self.notice =
+                                "Timed profile needs a unique, existing profile name".into();
+                        }
+                    }
                     3 | 6 | 7 => {
+                        self.restore_at = None;
                         let n = self.bank.list.len();
                         let next = match action {
                             6 => (self.current() + n - 1) % n,
