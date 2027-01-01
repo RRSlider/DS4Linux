@@ -584,6 +584,17 @@ impl Engine {
             }
         }
         self.keys = keys;
+        if p.dpad_stick && (o[17] != 0 || o[18] != 0) {
+            let scale = if o[17] != 0 && o[18] != 0 {
+                23170
+            } else {
+                32767
+            };
+            o[11] = o[17] * scale;
+            o[12] = o[18] * scale;
+            o[17] = 0;
+            o[18] = 0;
+        }
         o
     }
 }
@@ -1835,4 +1846,36 @@ fn title_rules() {
         choose(&[p], &HashSet::from(["\0my test game 2".into()]), 1),
         0
     );
+}
+
+#[test]
+fn legacy_joystick_directions() {
+    let mut p = Profile {
+        dpad_stick: true,
+        ..Default::default()
+    };
+    let mut engine = Engine::default();
+    let f = Frame {
+        axis: [255, 128, 128, 128],
+        ..Default::default()
+    };
+    for (hat, x, y) in [
+        (1 << 18, 0, 32767),
+        (1 << 21, -23170, -23170),
+        (1 << 20, -32767, 0),
+        (0, 32767, 0),
+    ] {
+        let out = engine.process(&p, Frame { buttons: hat, ..f }, Instant::now());
+        assert_eq!([out[11], out[12], out[17], out[18]], [x, y, 0, 0]);
+    }
+    p.dpad_stick = false;
+    let out = engine.process(
+        &p,
+        Frame {
+            buttons: 1 << 18,
+            ..f
+        },
+        Instant::now(),
+    );
+    assert_eq!([out[11], out[12], out[18]], [32767, 0, 1]);
 }

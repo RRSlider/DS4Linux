@@ -113,7 +113,7 @@ impl Server {
             {
                 continue;
             }
-            let hash = buf[8..12].to_vec();
+            let hash: [u8; 4] = buf[8..12].try_into().unwrap();
             seal(&mut buf[..n]);
             if buf[8..12] != hash {
                 continue;
@@ -233,7 +233,29 @@ impl Stream {
                     }
                 }
                 if !busy {
-                    thread::sleep(Duration::from_millis(1))
+                    #[cfg(windows)]
+                    thread::sleep(Duration::from_millis(1));
+                    #[cfg(not(windows))]
+                    {
+                        use std::os::fd::AsRawFd;
+                        let mut fds = [libc::pollfd {
+                            fd: -1,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        }; 5];
+                        fds[0].fd = server.sock.as_raw_fd();
+                        for (i, src) in inputs.iter().enumerate() {
+                            if online[i] {
+                                fds[i + 1].fd = src.input_fd();
+                            }
+                        }
+                        // The socket and HID handles stay alive through this bounded wait.
+                        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 8) };
+                        if n < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
+                        {
+                            return;
+                        }
+                    }
                 }
             }
         });

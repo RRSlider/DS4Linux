@@ -1,3 +1,38 @@
+# DS4Linux 4.0.1 game and stability checks
+
+## What changed
+
+Linux now waits on controller and feedback descriptors with an eight-millisecond timeout for housekeeping. Reports wake the worker immediately. Unchanged output skips event construction and changed events use a fixed buffer. Local DSU streaming also waits on the socket and active devices. Switching to Native or waiting for reconnect releases absolute pen contact as well as keys and mouse buttons. PadScope clears stale output status on profile changes.
+
+## Games
+
+I used a separate Linux display, isolated saves and scripted input through DS4Linux. The game harness is separate from the packaged app.
+
+- **SuperTux 0.6.3**. In Welcome to Antarctica, Xbox output moved the character, reversed direction and jumped. With the wired DS4 V2 attached and default SDL HIDAPI, 4.0.0 virtual PS4 output was missing. The game opened only the physical pad. Using the other DS4 revision for the virtual controller restored detection and jumping. In a follow-up run I added scripted stick and button changes to incoming physical reports before mapping. With both pads visible, continuous movement could still be interrupted. Filtering the physical controller in the game restored sustained walking and jumping. The filter applies to every matching controller model.
+- **Neverball 1.6**. Tested menu navigation, confirmation and steering on Easy level 01 using Xbox output. The floor tilted and the ball rolled into the rail. Mouse and keyboard were used for setup and level selection. With the optional D-pad conversion, Down then confirm selected Replay. Independent evdev capture showed full-scale stick output followed by neutral on release.
+
+## Wired performance
+
+Three six-second runs per build in interleaved order with a stationary USB DS4 V2. Each optimized test process received 1,500 reports. Timing comes from the last 1,000 intervals per run. Numbers below are medians across runs. The comparison uses 4.0.0 and the candidate with the new Linux worker. Subsequent changes concerned profile transitions, DSU and UI. CPU time includes test startup and teardown and was recorded to 0.01 s.
+
+| Metric | 4.0.0 | New worker |
+| --- | ---: | ---: |
+| Median report gap | 4.312 ms | 4.000 ms |
+| 95th percentile | 4.628 ms | 4.121 ms |
+| 99th percentile | 4.703 ms | 4.178 ms |
+| Voluntary context switches | 5,449 | 1,516 |
+| CPU time per run | 0.15 s | 0.05 s |
+
+The controller delivered 250 reports per second in both builds. These are worker timing and CPU measurements. They do not measure button-to-screen latency or game frame rates.
+
+## Scope
+
+The tests used Linux game builds outside Steam. Steam Input, Proton games, multiplayer, Bluetooth, DualSense, mixed DS4 revisions and native Windows still need separate validation. The rumble path was exercised at zero motor gain to check upload, update, play, stop and erase handling. Physical vibration strength was not measured.
+
+## Test suites
+
+Linux passed 84 ordinary tests and 16 opt-in tests. Windows x64 passed 79 ordinary and four opt-in tests through Wine. Both targets passed Clippy with warnings denied. System SDL2 and an older SDL2 runtime passed Xbox and PS4 output checks with the connected DS4 V2. PS4 tests ran with SDL HIDAPI both enabled and disabled. Hardware tests included 12 rumble effect upload cycles and five output-mode changes in one session.
+
 # DS4Linux 4.0.0 verification
 
 Milestones are ordered source commits. The release bundles all six changesets. Ordinary tests overlap across platforms and versions. Windows-target tests ran through Wine on Linux.

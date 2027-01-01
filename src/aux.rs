@@ -117,9 +117,12 @@ impl Output {
         }
         Ok(())
     }
-    pub fn configure(&mut self, p: &crate::bridge::Profile) -> io::Result<()> {
-        self.apply(0, [0; 2])?;
+    pub fn release_all(&mut self) -> io::Result<()> {
         self.absolute(None)?;
+        self.apply(0, [0; 2])
+    }
+    pub fn configure(&mut self, p: &crate::bridge::Profile) -> io::Result<()> {
+        self.release_all()?;
         if p.actions.pointer == 5 && self.tablet.is_none() {
             use evdev::{AbsInfo, AbsoluteAxisCode, UinputAbsSetup};
             let mut b = VirtualDevice::builder()?
@@ -238,4 +241,18 @@ fn modifier_order() {
     };
     assert_eq!(codes(0, keys), [29, 57]);
     assert_eq!(codes(keys, 0), [57, 29]);
+}
+
+#[test]
+fn release_resets_pen_and_keys() {
+    let mut out = Output {
+        last: Some([200, 100]),
+        previous: 0x180,
+        mouse: None,
+        keyboard: None,
+        tablet: None,
+    };
+    out.release_all().unwrap();
+    assert_eq!(out.last, None);
+    assert_eq!(out.previous, 0);
 }

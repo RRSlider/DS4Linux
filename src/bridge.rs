@@ -140,6 +140,8 @@ pub struct Profile {
     #[serde(default)]
     pub native_click: bool,
     #[serde(default)]
+    pub dpad_stick: bool,
+    #[serde(default)]
     pub tuning: crate::tuning::Tuning,
     #[serde(default)]
     pub actions: crate::actions::Actions,
@@ -179,6 +181,7 @@ impl Default for Profile {
             name: "Standard".into(),
             output_mode: if cfg!(windows) { 2 } else { 0 },
             native_click: false,
+            dpad_stick: false,
             tuning: crate::tuning::Tuning::current(),
             actions: Default::default(),
             map: [2, 0, 1, 3, 4, 5, 15, 16, 6, 7, 9, 10, 8, 17, 11, 12, 13, 14],
@@ -493,6 +496,26 @@ fn virtual_pad(mode: usize) -> io::Result<Option<VirtualDevice>> {
     }
 }
 #[cfg(not(windows))]
+pub(crate) fn ps4_product() -> u16 {
+    // SDL can discard an evdev pad when HIDAPI already handles its USB ID.
+    // Prefer the original virtual identity unless a real V2 is attached.
+    let v2 = fs::read_dir("/sys/class/hidraw")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|node| {
+            fs::read_to_string(node.path().join("device/uevent")).is_ok_and(|s| {
+                s.lines()
+                    .any(|l| l.starts_with("HID_ID=") && l.ends_with(":0000054C:000009CC"))
+            })
+        });
+    if v2 {
+        0x05c4
+    } else {
+        0x09cc
+    }
+}
+#[cfg(not(windows))]
 fn gamepad(ds4: bool) -> io::Result<VirtualDevice> {
     let keys = AttributeSet::from_iter(BTN.map(KeyCode));
     let mut v = VirtualDevice::builder()?
@@ -502,7 +525,7 @@ fn gamepad(ds4: bool) -> io::Result<VirtualDevice> {
             "DS4Linux Xbox 360 Controller"
         })
         .input_id(if ds4 {
-            InputId::new(BusType::BUS_USB, 0x54c, 0x9cc, 0x8111)
+            InputId::new(BusType::BUS_USB, 0x54c, ps4_product(), 0x8111)
         } else {
             InputId::new(BusType::BUS_USB, 0x45e, 0x28e, 0x114)
         })
@@ -577,20 +600,23 @@ fn send_virtual(
 }
 #[cfg(not(windows))]
 fn emit(v: &mut VirtualDevice, state: [i32; 19], prev: &mut [i32; 19]) -> io::Result<()> {
-    let mut events = Vec::new();
+    if *prev == state {
+        return Ok(());
+    }
+    let mut events = [InputEvent::new(0, 0, 0); 19];
+    let mut count = 0;
     for (i, &value) in state.iter().enumerate() {
         if value != prev[i] {
-            events.push(if i < 11 {
+            events[count] = if i < 11 {
                 InputEvent::new(1, BTN[i], value)
             } else {
                 InputEvent::new(3, AXES[i - 11], value)
-            });
+            };
+            count += 1;
         }
     }
-    if !events.is_empty() {
-        v.emit(&events)?;
-        *prev = state;
-    }
+    v.emit(&events[..count])?;
+    *prev = state;
     Ok(())
 }
 #[cfg(not(windows))]
@@ -614,21 +640,32 @@ pub(crate) fn physical(d: &pad::Device) -> io::Result<Device> {
     Err(io::Error::other("No matching gamepad event node"))
 }
 #[cfg(not(windows))]
+fn wait_input(raw: &pad::Device, v: Option<&VirtualDevice>) -> io::Result<bool> {
+    let mut fds = [raw.input_fd(), v.map_or(-1, AsRawFd::as_raw_fd)].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    // Both descriptors remain borrowed until poll returns. Bound the wait for stop and profile updates.
+    let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 8) };
+    if n < 0 {
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    if fds[1].revents & (libc::POLLNVAL | libc::POLLERR | libc::POLLHUP) != 0 {
+        return Err(io::Error::other("Virtual output disconnected"));
+    }
+    Ok(fds[1].revents & libc::POLLIN != 0)
+}
+#[cfg(not(windows))]
 fn feedback(
     v: &mut VirtualDevice,
     d: &mut Device,
     slots: &mut [Option<FFEffect>; 8],
     p: &Profile,
 ) -> io::Result<()> {
-    let mut fd = libc::pollfd {
-        fd: v.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // The borrowed descriptor stays open and poll receives exactly one initialized slot.
-    if unsafe { libc::poll(&mut fd, 1, 0) } <= 0 || fd.revents & libc::POLLIN == 0 {
-        return Ok(());
-    }
     let events: Vec<_> = v.fetch_events()?.collect();
     for e in events {
         match e.destructure() {
@@ -806,7 +843,7 @@ impl Bridge {
                     while let Ok(next) = updates.try_recv() {
                         send_virtual(&mut v, p.output_mode, [0; 19], &mut prev)?;
                         if next.output_mode == 3 {
-                            aux.apply(0, [0; 2])?
+                            aux.release_all()?
                         } else {
                             aux.configure(&next)?
                         }
@@ -850,6 +887,11 @@ impl Bridge {
                         drop(macro_fx.take());
                         engine = crate::actions::Engine::default();
                         lights = Default::default();
+                        if let Ok(mut m) = meter.lock() {
+                            m.mapped = [0; 19];
+                            m.gyro = None;
+                            m.readback = None;
+                        }
                         p = next;
                     }
                     for _ in 0..32 {
@@ -863,7 +905,7 @@ impl Bridge {
                                     )));
                                 }
                                 send_virtual(&mut v, p.output_mode, [0; 19], &mut prev)?;
-                                aux.apply(0, [0; 2])?;
+                                aux.release_all()?;
                                 engine = Default::default();
                                 lights = Default::default();
                                 slots = std::array::from_fn(|_| None);
@@ -883,6 +925,8 @@ impl Bridge {
                                     }
                                     if let Ok(mut m) = meter.try_lock() {
                                         m.waiting = Some(wait.elapsed().as_secs());
+                                        m.gyro = None;
+                                        m.color = None;
                                         m.readback = None;
                                         m.mapped = [0; 19];
                                     }
@@ -973,8 +1017,11 @@ impl Bridge {
                             m.gyro = Some(p.actions.gyro ^ engine.gyro_override);
                         }
                     }
+                    let feedback_ready = wait_input(&raw, v.as_ref())?;
                     if let Some(dev) = v.as_mut() {
-                        feedback(dev, &mut d, &mut slots, &p)?;
+                        if feedback_ready {
+                            feedback(dev, &mut d, &mut slots, &p)?;
+                        }
                         if check.elapsed() >= Duration::from_millis(100) {
                             check = Instant::now();
                             let snapshot = readback(dev, &mut reader)
@@ -988,7 +1035,6 @@ impl Bridge {
                             }
                         }
                     }
-                    thread::sleep(Duration::from_millis(1));
                 }
                 send_virtual(&mut v, p.output_mode, [0; 19], &mut prev)?;
                 Ok(())
@@ -1323,7 +1369,7 @@ fn playstation_slot() -> io::Result<()> {
         .next()
         .unwrap()?;
     let r = Device::open(path)?;
-    assert_eq!(r.input_id().product(), 0x9cc);
+    assert_eq!(r.input_id().product(), ps4_product());
     let mut prev = [i32::MIN; 19];
     let mut out = [0; 19];
     out[11] = -32767;
@@ -1365,11 +1411,11 @@ fn sdl_client() -> io::Result<()> {
         .arg(&exe)
         .status()?
         .success());
-    for mode in 0..=1 {
+    for (mode, hidapi) in [(0, "1"), (1, "0"), (1, "1")] {
         let mut v = virtual_pad(mode)?;
         thread::sleep(Duration::from_millis(500));
         let mut game = Command::new(&exe)
-            .env("SDL_JOYSTICK_HIDAPI_PS4", if mode == 1 { "0" } else { "1" })
+            .env("SDL_JOYSTICK_HIDAPI_PS4", hidapi)
             .arg(
                 v.as_mut()
                     .unwrap()
@@ -1496,4 +1542,58 @@ fn title_conflicts() {
     assert!(bank.conflict().is_some());
     bank.list[1].actions.game = "title:other".into();
     assert!(bank.conflict().is_none());
+}
+
+#[cfg(all(test, not(windows)))]
+#[test]
+#[ignore]
+fn feedback_roundtrip() -> io::Result<()> {
+    let src = pad::Device::open()?;
+    let mut worker = Bridge::start(
+        &src,
+        Profile {
+            gain: [0; 2],
+            ..Default::default()
+        },
+    )?;
+    thread::sleep(Duration::from_millis(400));
+    let (_, mut game) = evdev::enumerate()
+        .find(|(_, d)| d.name() == Some("DS4Linux Xbox 360 Controller"))
+        .ok_or(io::Error::other("no virtual pad"))?;
+    let data = FFEffectData {
+        direction: 0,
+        trigger: FFTrigger::default(),
+        replay: FFReplay {
+            length: 40,
+            delay: 0,
+        },
+        kind: FFEffectKind::Rumble {
+            strong_magnitude: 1200,
+            weak_magnitude: 1000,
+        },
+    };
+    for _ in 0..12 {
+        let mut effect = game.upload_ff_effect(data)?;
+        effect.update(data)?;
+        effect.play(1)?;
+        effect.stop()?;
+    }
+    for mode in [3, 1, 0, 3, 0] {
+        worker
+            .changes
+            .send(Profile {
+                output_mode: mode,
+                ..Default::default()
+            })
+            .unwrap();
+        thread::sleep(Duration::from_millis(250));
+        assert!(!worker.finished());
+        let m = worker.stats.lock().unwrap();
+        if mode == 3 {
+            assert!(m.gyro.is_none() && m.readback.is_none());
+        } else {
+            assert!(matches!(m.readback, Some(Ok(_))));
+        }
+    }
+    worker.end()
 }

@@ -1,4 +1,4 @@
-# DS4Linux 4.0.0
+# DS4Linux 4.0.1
 
 **Windows x64 preview** — see [Windows setup and limitations](WINDOWS.md). The rest of this guide covers Linux.
 
@@ -11,6 +11,12 @@ A Rust controller monitor and remapper for Linux. The primary test device is a w
 Download the [latest release](https://github.com/RRSlider/DS4Linux/releases/latest). The x86-64 binaries require glibc 2.39 or later, a graphical session and OpenGL. For Debian-based distributions open the .deb in your package manager. Alternatively extract the tarball and run `./ds4linux` from its folder. Older systems can try building from source. Check downloaded files with `sha256sum -c SHA256SUMS --ignore-missing` alongside the checksum file.
 
 Run as your desktop user. Device permissions depend on the distribution. The packages do not change permissions, start a service or enable login launch. Monitoring needs controller hidraw read access. Virtual devices require writable /dev/uinput and access to the gamepad event device. Check the Log if Start fails.
+
+## Game compatibility in 4.0.1
+
+- If an older game ignores the D-pad, enable **Profiles → Controls → Use D-pad as left stick**. Directions temporarily override stick output. Releasing all directions restores normal stick control.
+- On Linux with a DS4 V2 attached, virtual PS4 output uses the V1 product ID to avoid SDL hiding a second pad with the same ID. Games may ask you to select the new device.
+- If movement cuts out, open **Profiles → Controls → SDL games** and copy the per-game Steam launch option. It filters the physical model, including other controllers of that model. Use it only with a separate virtual output. Remove it before switching to native controls. No Steam configuration is changed automatically.
 
 ## What changed in 4.0
 

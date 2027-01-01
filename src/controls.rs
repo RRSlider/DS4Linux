@@ -637,7 +637,18 @@ if client.is_file() && ui.button("Open HidHide configuration").clicked(){if let 
 if p.output_mode==4{ui.label("Experimental motion and two contacts. Choose basic PS4 if your driver rejects extended reports.");}}
 #[cfg(not(windows))] if p.output_mode==4 {ui.label("Requires wired DS4 and access to /dev/uhid. Select evdev if unavailable.");}
 #[cfg(not(windows))]
-if p.output_mode==1 {ui.label("If SDL games miss the virtual pad, launch the game with SDL_JOYSTICK_HIDAPI_PS4=0");}
+if matches!(p.output_mode,0|1){
+ if let Some(d)=dev{
+ ui.collapsing("SDL games • fix duplicate or interrupted input",|ui|{
+ ui.label("If movement cuts out, close the game and paste this into its Steam launch options. It hides all physical pads of this model from compatible SDL games. Remove it when using Native or Steam Input alone.");
+ if let Some(option)=sdl_launch(d.pid,p.output_mode,ps4_product()){
+ ui.monospace(&option);
+ if ui.button("Copy Steam launch option").clicked(){ui.ctx().copy_text(option);}
+ }else{ui.label("This model shares the virtual PS4 ID. Select Xbox output before filtering it.");}
+ ui.label("If the virtual PS4 is missing, try SDL_JOYSTICK_HIDAPI_PS4=0 %command% instead.");
+ });
+ }
+}
 ui.horizontal_wrapped(|ui|{
 ui.add_enabled_ui(unlocked&&dev.is_some(),|ui|{
  if ui.button("Guided calibration").clicked(){self.axes.clear();self.samples.clear();self.calibrating=true;}
@@ -659,6 +670,7 @@ ui.monospace(format!("Offsets {:?}",p.center));
 ui.add_enabled_ui(unlocked,|ui|{
 ui.horizontal(|ui|{#[cfg(not(windows))]
 ui.checkbox(&mut p.grab,"Exclusive gamepad input");ui.checkbox(&mut p.swap,"Swap sticks");});
+if matches!(p.output_mode,0|1|4){ui.checkbox(&mut p.dpad_stick,"Use D-pad as left stick").on_hover_text("For games that ignore hat inputs. While held, directions replace the left stick and suppress duplicate D-pad presses.");}
 #[cfg(not(windows))]
 ui.colored_label(muted(),"Exclusive mode blocks duplicate evdev input. Games using raw HID can still see the DS4.");
 ui.separator();
@@ -888,4 +900,26 @@ fn emergency_cancels_resume() {
     let _ = context.run(Default::default(), |ctx| c.chrome(ctx, None, ""));
     assert!(c.resume.is_none());
     assert_eq!(c.more.active(), 0);
+}
+
+#[cfg(not(windows))]
+fn sdl_launch(pid: u16, mode: usize, ps4: u16) -> Option<String> {
+    if !matches!(mode, 0 | 1) || mode == 1 && pid == ps4 {
+        return None;
+    }
+    Some(format!(
+        "SDL_GAMECONTROLLER_IGNORE_DEVICES=0x{:04x}/0x{pid:04x} %command%",
+        crate::hardware::vendor(pid)
+    ))
+}
+#[cfg(not(windows))]
+#[test]
+fn sdl_filter_protects_virtual_pad() {
+    assert_eq!(
+        sdl_launch(0x9cc, 1, 0x5c4).as_deref(),
+        Some("SDL_GAMECONTROLLER_IGNORE_DEVICES=0x054c/0x09cc %command%")
+    );
+    assert!(sdl_launch(0x5c4, 1, 0x5c4).is_none());
+    assert!(sdl_launch(0x9cc, 3, 0x5c4).is_none());
+    assert!(sdl_launch(0x9cc, 0, 0x9cc).is_some());
 }

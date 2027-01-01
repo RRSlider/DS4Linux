@@ -224,6 +224,10 @@ pub struct Device {
 }
 #[cfg(not(windows))]
 impl Device {
+    pub fn input_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        self.file.as_raw_fd()
+    }
     pub fn lock_output(&mut self) -> io::Result<()> {
         self.file
             .try_lock()
