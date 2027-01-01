@@ -11,12 +11,33 @@ use std::{
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Step {
     #[serde(default)]
+    pub led: Option<[u8; 3]>,
+    #[serde(default)]
     pub chord: Vec<usize>,
     pub key: usize,
     pub ms: u64,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Trigger {
+    pub modifier: Option<usize>,
+    pub long: bool,
+    pub double: bool,
+    pub special: usize,
+}
+impl Default for Trigger {
+    fn default() -> Self {
+        Self {
+            modifier: None,
+            long: false,
+            double: false,
+            special: 0,
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Sequence {
+    #[serde(default)]
+    pub trigger: Trigger,
     pub source: usize,
     #[serde(default)]
     pub mode: u8,
@@ -27,6 +48,8 @@ pub struct Actions {
     #[serde(default)]
     pub motion: crate::motion::Motion,
     pub game: String,
+    #[serde(default)]
+    pub foreground: bool,
     pub gyro: bool,
     #[serde(default)]
     pub pointer: usize,
@@ -43,6 +66,7 @@ pub struct Actions {
 impl Default for Actions {
     fn default() -> Self {
         Self {
+            foreground: false,
             game: String::new(),
             motion: Default::default(),
             gyro: false,
@@ -69,7 +93,9 @@ impl Actions {
             && self.sequences.len() <= 16
             && self.sequences.iter().all(|s| {
                 s.mode <= 3
-                    && s.source < 14
+                    && s.source < 18
+                    && s.trigger.modifier.is_none_or(|i| i < 18 && i != s.source)
+                    && s.trigger.special <= 4
                     && s.steps.len() <= 32
                     && s.steps.iter().all(|k| {
                         k.chord.len() < 18
@@ -117,6 +143,10 @@ fn press(o: &mut [i32; 19], keys: &mut u64, key: usize) {
 }
 #[derive(Default)]
 pub struct Engine {
+    pressed: [Option<Instant>; 16],
+    tapped: [Option<Instant>; 16],
+    pub action: Option<usize>,
+    pub led: Option<[u8; 3]>,
     latched: bool,
     flick: crate::motion::Flick,
     last_axis: [i32; 4],
@@ -139,20 +169,63 @@ impl Engine {
         let a = &p.actions;
         let old = self.last.replace(f.buttons).unwrap_or(f.buttons);
         let rising = f.buttons & !old;
-        let falling = old & !f.buttons;
+        self.action = None;
+        self.led = None;
+        let down = |bits: u32, i: usize| {
+            if i < 14 {
+                bits & (1 << i) != 0
+            } else {
+                let k = (i - 14) * 2;
+                [k, (k + 7) % 8, (k + 1) % 8]
+                    .iter()
+                    .any(|n| bits & (1 << (14 + n)) != 0)
+            }
+        };
+        let mut held = [false; 16];
         if a.gate < 14 && rising & (1 << a.gate) != 0 {
             self.latched = !self.latched
         }
         let mut input = f;
         for (i, s) in a.sequences.iter().enumerate() {
-            if s.steps.is_empty() {
+            if s.steps.is_empty() && s.trigger.special == 0 {
                 continue;
             }
-            input.buttons &= !(1 << s.source);
-            if matches!(s.source, 6 | 7) {
-                input.trigger[s.source - 6] = 0
+            let active =
+                |bits| down(bits, s.source) && s.trigger.modifier.is_none_or(|j| down(bits, j));
+            let on = active(f.buttons);
+            let was = active(old);
+            held[i] = on;
+            if s.trigger.modifier.is_none_or(|j| down(f.buttons, j)) {
+                if s.source < 14 {
+                    input.buttons &= !(1 << s.source);
+                } else if on {
+                    input.buttons &= (1 << 14) - 1;
+                }
+                if matches!(s.source, 6 | 7) {
+                    input.trigger[s.source - 6] = 0
+                }
             }
-            if (if s.mode == 3 { falling } else { rising }) & (1 << s.source) != 0 {
+            let mut fire = if s.mode == 3 { was && !on } else { on && !was };
+            if s.trigger.long {
+                if on && !was {
+                    self.pressed[i] = Some(now)
+                }
+                fire = on
+                    && self.pressed[i]
+                        .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(450));
+                if !on || fire {
+                    self.pressed[i] = None
+                }
+            } else if s.trigger.double && fire {
+                fire = self.tapped[i]
+                    .is_some_and(|t| now.duration_since(t) <= Duration::from_millis(300));
+                self.tapped[i] = if fire { None } else { Some(now) };
+            }
+            if fire {
+                if s.trigger.special != 0 {
+                    self.action = Some(s.trigger.special);
+                    continue;
+                }
                 let playing = self.playing.iter().any(|(j, _)| *j == i);
                 self.playing.retain(|(j, _)| *j != i);
                 if playing && s.mode == 2 {
@@ -187,7 +260,7 @@ impl Engine {
         self.playing.retain(|&(i, start)| {
             let mut elapsed = now.duration_since(start).as_millis() as u64;
             let seq = &a.sequences[i];
-            if seq.mode == 1 && f.buttons & (1 << seq.source) == 0 {
+            if seq.mode == 1 && !held[i] {
                 return false;
             }
             if matches!(seq.mode, 1 | 2) {
@@ -195,6 +268,9 @@ impl Engine {
             }
             for k in &seq.steps {
                 if elapsed < k.ms {
+                    if k.led.is_some() {
+                        self.led = k.led;
+                    }
                     press(&mut o, &mut keys, k.key);
                     for &key in &k.chord {
                         press(&mut o, &mut keys, key);
@@ -421,11 +497,11 @@ pub fn editor(
             ui.push_id(i, |ui| {
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label("On press");
+                    ui.label("Trigger");
                     ComboBox::from_id_salt("source")
                         .selected_text(SRC[seq.source])
                         .show_ui(ui, |ui| {
-                            for j in 0..14 {
+                            for j in 0..18 {
                                 ui.selectable_value(&mut seq.source, j, SRC[j]);
                             }
                         });
@@ -436,10 +512,89 @@ pub fn editor(
                         remove = Some(i)
                     }
                 });
+                ui.horizontal_wrapped(|ui| {
+                    ComboBox::from_id_salt("modifier")
+                        .selected_text(
+                            seq.trigger
+                                .modifier
+                                .map(|i| SRC[i])
+                                .unwrap_or("No modifier"),
+                        )
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut seq.trigger.modifier, None, "No modifier");
+                            for (i, k) in SRC.iter().enumerate() {
+                                if i != seq.source {
+                                    ui.selectable_value(&mut seq.trigger.modifier, Some(i), *k);
+                                }
+                            }
+                        });
+                    if seq.trigger.modifier == Some(seq.source) {
+                        seq.trigger.modifier = None;
+                    }
+                    if ui.checkbox(&mut seq.trigger.long, "Hold 450 ms").changed() {
+                        seq.trigger.double = false;
+                    }
+                    if ui.checkbox(&mut seq.trigger.double, "Double tap").changed() {
+                        seq.trigger.long = false;
+                    }
+                    if seq.trigger.long && seq.mode == 3 {
+                        seq.mode = 0;
+                    }
+                    let special = [
+                        "Sequence",
+                        "Battery status",
+                        "Toggle gyro",
+                        "Next profile",
+                        "Rumble pulse",
+                    ];
+                    ComboBox::from_id_salt("special")
+                        .selected_text(special[seq.trigger.special])
+                        .show_ui(ui, |ui| {
+                            for (j, k) in special.iter().enumerate() {
+                                ui.selectable_value(&mut seq.trigger.special, j, *k);
+                            }
+                        });
+                });
+                if seq.trigger.special != 0 {
+                    ui.label("Special action replaces the sequence.");
+                    return;
+                }
+                let total = seq.steps.iter().map(|k| k.ms).sum::<u64>();
+                ui.label(format!("Timeline   {total} ms"));
+                let (r, g) = ui.allocate_painter(vec2(ui.available_width(), 16.), Sense::hover());
+                let r = r.rect;
+                let mut x = r.left();
+                for (j, k) in seq.steps.iter().enumerate() {
+                    let w = k.ms as f32 / total as f32 * r.width();
+                    g.rect_filled(
+                        Rect::from_min_size(pos2(x, r.top()), vec2((w - 1.).max(0.), 14.)),
+                        2.,
+                        if k.key == 17 {
+                            crate::line()
+                        } else if j % 2 == 0 {
+                            crate::blue()
+                        } else {
+                            crate::mint()
+                        },
+                    );
+                    x += w;
+                }
+                let mut up = None;
                 let mut drop_step = None;
                 for (j, k) in seq.steps.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
                         ui.label(format!("{:02}", j + 1));
+                        if j > 0 && ui.button("Up").clicked() {
+                            up = Some(j)
+                        }
+                        if let Some(c) = &mut k.led {
+                            ui.color_edit_button_srgb(c);
+                            if ui.small_button("Clear LED").clicked() {
+                                k.led = None;
+                            }
+                        } else if ui.button("+ LED").clicked() {
+                            k.led = Some([50, 150, 220]);
+                        }
                         target(ui, ("step", j), &mut k.key);
                         if k.chord.len() < 17 && ui.button("+ key").clicked() {
                             k.chord.push(17)
@@ -463,6 +618,9 @@ pub fn editor(
                         });
                     }
                 }
+                if let Some(j) = up {
+                    seq.steps.swap(j, j - 1)
+                }
                 if let Some(j) = drop_step {
                     seq.steps.remove(j);
                 }
@@ -471,6 +629,7 @@ pub fn editor(
                     .clicked()
                 {
                     seq.steps.push(Step {
+                        led: None,
                         chord: vec![],
                         key: 17,
                         ms: 100,
@@ -487,20 +646,24 @@ pub fn editor(
             .clicked()
         {
             a.sequences.push(Sequence {
+                trigger: Default::default(),
                 mode: 0,
                 source: 13,
                 steps: vec![
                     Step {
+                        led: None,
                         chord: vec![],
                         key: 0,
                         ms: 100,
                     },
                     Step {
+                        led: None,
                         chord: vec![],
                         key: 17,
                         ms: 80,
                     },
                     Step {
+                        led: None,
                         chord: vec![],
                         key: 1,
                         ms: 100,
@@ -532,20 +695,24 @@ mod tests {
     fn combo_timing_and_release() {
         let mut p = Profile::default();
         p.actions.sequences.push(Sequence {
+            trigger: Default::default(),
             mode: 0,
             source: 1,
             steps: vec![
                 Step {
+                    led: None,
                     chord: vec![],
                     key: 1,
                     ms: 50,
                 },
                 Step {
+                    led: None,
                     chord: vec![],
                     key: 17,
                     ms: 40,
                 },
                 Step {
+                    led: None,
                     chord: vec![],
                     key: 2,
                     ms: 80,
@@ -684,9 +851,11 @@ fn audit_p0() {
     assert!(b.conflict().is_none());
     b.list[1].actions.sequences = vec![
         Sequence {
+            trigger: Default::default(),
             mode: 0,
             source: 1,
             steps: vec![Step {
+                led: None,
                 chord: vec![],
                 key: 0,
                 ms: 50
@@ -713,7 +882,7 @@ pub fn match_running(list: &[Profile], fallback: usize) -> usize {
         })
         .map(|(i, _)| i)
         .collect();
-    if matches.len() > 1 {
+    if matches.len() > 1 || matches.iter().any(|i| list[*i].actions.foreground) {
         if let Some(focus) = focused_x11() {
             for &i in &matches {
                 if list[i]
@@ -727,7 +896,10 @@ pub fn match_running(list: &[Profile], fallback: usize) -> usize {
             }
         }
     }
-    choose(list, &names, fallback)
+    matches
+        .into_iter()
+        .find(|i| !list[*i].actions.foreground)
+        .unwrap_or(fallback)
 }
 fn focused_x11() -> Option<HashSet<String>> {
     let read = |args: &[&str]| {
@@ -749,6 +921,7 @@ fn focused_x11() -> Option<HashSet<String>> {
     let pid = value.split_whitespace().last()?.parse::<u32>().ok()?;
     let dir = std::path::PathBuf::from(format!("/proc/{pid}"));
     let mut result = HashSet::new();
+    crate::games::process(&dir, &mut result);
     result.insert(
         fs::read_to_string(dir.join("comm"))
             .ok()?
@@ -789,6 +962,7 @@ impl Recorder {
             }
             if self.steps.len() < 32 {
                 self.steps.push(Step {
+                    led: None,
                     key: old.first().copied().unwrap_or(17),
                     chord: old.iter().copied().skip(1).collect(),
                     ms: now
@@ -809,8 +983,10 @@ impl Recorder {
         }
         let source = (0..14)
             .rev()
+            .chain(14..18)
             .find(|s| !p.actions.sequences.iter().any(|seq| seq.source == *s))?;
         (!self.steps.is_empty()).then_some(Sequence {
+            trigger: Default::default(),
             source,
             mode: 0,
             steps: self.steps,
@@ -976,4 +1152,48 @@ fn neutral_modifier_roll_flick() {
         }
     }
     assert!((total.abs() - 10000).abs() < 30);
+}
+#[test]
+fn timed_actions_and_chords() {
+    let mut p = Profile::default();
+    let t = Instant::now();
+    let mut e = Engine::default();
+    let f = |buttons| Frame {
+        buttons,
+        axis: [128; 4],
+        ..Default::default()
+    };
+    p.actions.sequences.push(Sequence {
+        source: 14,
+        mode: 0,
+        steps: vec![],
+        trigger: Trigger {
+            modifier: Some(4),
+            double: true,
+            special: 1,
+            long: false,
+        },
+    });
+    for (ms, buttons, expected) in [
+        (0, 0, None),
+        (20, 16 + 16384, None),
+        (50, 16, None),
+        (140, 16 + 16384, Some(1)),
+    ] {
+        e.process(&p, f(buttons), t + Duration::from_millis(ms));
+        assert_eq!(e.action, expected);
+    }
+    let s = &mut p.actions.sequences[0];
+    s.trigger.long = true;
+    s.trigger.double = false;
+    for (ms, buttons, expected) in [
+        (200, 0, None),
+        (210, 16 + 16384, None),
+        (650, 16 + 16384, None),
+        (660, 16 + 16384, Some(1)),
+        (670, 16 + 16384, None),
+    ] {
+        e.process(&p, f(buttons), t + Duration::from_millis(ms));
+        assert_eq!(e.action, expected);
+    }
 }

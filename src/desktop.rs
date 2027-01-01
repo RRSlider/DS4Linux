@@ -44,6 +44,25 @@ impl Controls {
             }
         }
         if let Some(d) = dev {
+            if self.attached.as_deref() != Some(&d.identity) {
+                self.attached = Some(d.identity.clone());
+                if self.worker.is_none() && self.resume.is_none() && self.saved == self.bank {
+                    if let Some(target) = self.prefs.links.get(&d.identity) {
+                        let mut matches = self
+                            .bank
+                            .list
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, p)| &p.name == target);
+                        if let Some((i, _)) = matches.next() {
+                            if matches.next().is_none() {
+                                self.bank.index = i;
+                                self.saved.index = i;
+                            }
+                        }
+                    }
+                }
+            }
             if self.worker.is_none() && self.resume.as_ref() == Some(&d.identity) {
                 self.light = None;
                 match Bridge::configured(d, &self.bank) {
@@ -336,6 +355,10 @@ impl Controls {
                 ui.add_space(10.);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.readings, "Controller readings");
+let linked=self.prefs.links.get(&d.identity)==Some(&self.bank.list[self.bank.index].name);
+if ui.add_enabled(unlocked,Button::new(if linked{"Unlink profile"}else{"Link to pad"})).on_hover_text("Remember a unique saved profile name for this controller on this computer").clicked(){
+if linked{self.prefs.links.remove(&d.identity);}else{let name=self.bank.list[self.bank.index].name.clone();if self.bank.list.iter().filter(|p|p.name==name).count()==1{self.prefs.links.insert(d.identity.clone(),name);}else{self.notice="Choose a unique name before linking".into();}}
+}
                     ui.colored_label(
                         muted(),
                         if rate > 0. {
@@ -425,6 +448,12 @@ impl Controls {
                 }
                 ui.label("Enter executable names separated by commas. Focused X11 games take priority, then the first running match.");
                 ui.label("Choose a fallback on Controllers. Stop output to edit rules.");
+                ui.add_enabled_ui(unlocked, |ui| {
+                    ui.checkbox(
+                        &mut self.bank.list[idx].actions.foreground,
+                        "Require focus for selected game rule (fallback profile stays available)",
+                    );
+                });
                 ui.add_space(10.);
                 card().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());

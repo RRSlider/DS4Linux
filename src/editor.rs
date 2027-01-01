@@ -7,6 +7,7 @@ use std::{
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub links: std::collections::BTreeMap<String, String>,
     pub theme: usize,
     pub readings: bool,
     pub preview: bool,
@@ -16,6 +17,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            links: Default::default(),
             theme: 0,
             readings: true,
             preview: true,
@@ -107,6 +109,51 @@ impl Controls {
     }
     pub(super) fn manage(&mut self, ui: &mut Ui) {
         let bank = &mut self.bank;
+        ui.collapsing("Create from preset", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (i, title) in [
+                    "Standard pad",
+                    "PlayStation",
+                    "Gyro mouse",
+                    "Driving",
+                    "Desktop",
+                    "Flick Stick",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    if ui.button(*title).clicked() {
+                        let mut p = Profile {
+                            name: format!("{} {}", title, bank.list.len() + 1),
+                            ..Default::default()
+                        };
+                        match i {
+                            1 => p.output_mode = 1,
+                            2 => {
+                                p.actions.pointer = 1;
+                                p.actions.gyro = true;
+                            }
+                            3 => p.actions.motion.steering = true,
+                            4 => {
+                                p.output_mode = 2;
+                                p.actions.pointer = 2;
+                                p.map[1] = 18;
+                                p.map[2] = 19;
+                                p.map[14..18].copy_from_slice(&[30, 33, 31, 32]);
+                            }
+                            5 => {
+                                p.actions.motion.flick = true;
+                                p.actions.gyro = true;
+                                p.actions.pointer = 1;
+                            }
+                            _ => {}
+                        }
+                        bank.index = bank.list.len();
+                        bank.list.push(p);
+                    }
+                }
+            });
+        });
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(bank.list.len() > 1, Button::new("Delete profile"))
@@ -119,7 +166,7 @@ impl Controls {
                     ui.add(
                         TextEdit::singleline(&mut self.filename)
                             .desired_width(355.)
-                            .hint_text("Absolute file path ending in .json"),
+                            .hint_text("Absolute .json or .xml path"),
                     );
                     let path = Path::new(&self.filename);
                     if ui.button("Export").clicked() {
@@ -134,6 +181,20 @@ impl Controls {
                         }
                     }
                     if ui.button("Import").clicked() {
+                        if path
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
+                        {
+                            match crate::migrate::load(path) {
+                                Ok((p, n)) => {
+                                    bank.index = bank.list.len();
+                                    bank.list.push(p);
+                                    self.notice = n
+                                }
+                                Err(e) => self.notice = e.to_string(),
+                            }
+                            return;
+                        }
                         match import(path) {
                             Ok(mut p) => {
                                 p.actions.game.clear();

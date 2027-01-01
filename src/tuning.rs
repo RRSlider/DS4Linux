@@ -19,6 +19,8 @@ pub struct Tuning {
     pub full: [usize; 2],
     pub shift: usize,
     pub layer: [usize; 18],
+    pub second: usize,
+    pub alternate: [usize; 18],
 }
 impl Default for Tuning {
     fn default() -> Self {
@@ -35,12 +37,16 @@ impl Default for Tuning {
             full: [17; 2],
             shift: 14,
             layer: [DEST.len(); 18],
+            second: 14,
+            alternate: [DEST.len(); 18],
         }
     }
 }
 impl Tuning {
     pub fn valid(&self) -> bool {
-        self.shift <= 14
+        self.second <= 14
+            && self.alternate.iter().all(|&v| v <= DEST.len())
+            && self.shift <= 14
             && self.layer.iter().all(|&v| v <= DEST.len())
             && (0..2).all(|i| {
                 self.anti[i] <= 75
@@ -76,10 +82,23 @@ impl Tuning {
         a + (1. - a) * y
     }
     pub fn muted(&self, i: usize, f: Frame) -> bool {
+        if self.second < 14 && f.buttons & (1 << self.second) != 0 {
+            return i == self.second && self.alternate[i] >= DEST.len();
+        }
         self.shift == i && i < 14 && f.buttons & (1 << i) != 0 && self.layer[i] >= DEST.len()
     }
     pub fn bindings(&self, p: &Profile, f: Frame) -> [usize; 18] {
         let mut map = p.map;
+        if self.second < 14 && f.buttons & (1 << self.second) != 0 {
+            for (k, v) in map.iter_mut().enumerate() {
+                if self.alternate[k] < DEST.len() {
+                    *v = self.alternate[k]
+                } else if k == self.second {
+                    *v = 17
+                }
+            }
+            return map;
+        }
         if self.shift < 14 && f.buttons & (1 << self.shift) != 0 {
             for (k, v) in map.iter_mut().enumerate() {
                 if self.layer[k] < DEST.len() {
@@ -170,11 +189,20 @@ pub fn edit(ui: &mut Ui, p: &mut Profile) {
             }
         });
     });
-    ui.collapsing("Shift layer",|ui|{
-ComboBox::from_id_salt("shift").selected_text(if t.shift==14{"Disabled"}else{SRC[t.shift]}).show_ui(ui,|ui|{ui.selectable_value(&mut t.shift,14,"Disabled");for i in 0..14{ui.selectable_value(&mut t.shift,i,SRC[i]);}});
+    for (label, shift, layer) in [
+        ("Shift layer", &mut t.shift, &mut t.layer),
+        (
+            "Second shift layer (takes priority)",
+            &mut t.second,
+            &mut t.alternate,
+        ),
+    ] {
+        ui.push_id(label,|ui|{ui.collapsing(label,|ui|{
+ComboBox::from_id_salt("shift").selected_text(if *shift==14{"Disabled"}else{SRC[*shift]}).show_ui(ui,|ui|{ui.selectable_value(shift,14,"Disabled");for i in 0..14{ui.selectable_value(shift,i,SRC[i]);}});
 ui.label("Hold the modifier for alternate bindings. The modifier itself is muted unless assigned.");
-Grid::new("layer").show(ui,|ui|{for i in 0..18{ui.label(SRC[i]);ComboBox::from_id_salt(("alt",i)).selected_text(DEST.get(t.layer[i]).copied().unwrap_or("Inherit")).show_ui(ui,|ui|{ui.selectable_value(&mut t.layer[i],DEST.len(),"Inherit");for(j,name)in DEST.iter().enumerate(){ui.selectable_value(&mut t.layer[i],j,*name);}});if i%2==1{ui.end_row();}}});
-});
+Grid::new("layer").show(ui,|ui|{for i in 0..18{ui.label(SRC[i]);ComboBox::from_id_salt(("alt",i)).selected_text(DEST.get(layer[i]).copied().unwrap_or("Inherit")).show_ui(ui,|ui|{ui.selectable_value(&mut layer[i],DEST.len(),"Inherit");for(j,name)in DEST.iter().enumerate(){ui.selectable_value(&mut layer[i],j,*name);}});if i%2==1{ui.end_row();}}});
+});});
+    }
 }
 #[test]
 fn tuning() {

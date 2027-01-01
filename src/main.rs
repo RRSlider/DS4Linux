@@ -6,6 +6,7 @@ mod dsu;
 mod games;
 mod integration;
 mod lighting;
+mod migrate;
 mod motion;
 mod pad;
 mod release;

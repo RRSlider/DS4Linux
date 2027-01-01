@@ -162,7 +162,14 @@ impl Bank {
         for p in &self.list {
             let mut used = std::collections::HashSet::new();
             for s in &p.actions.sequences {
-                if !s.steps.is_empty() && !used.insert(s.source) {
+                if (!s.steps.is_empty() || s.trigger.special != 0)
+                    && !used.insert((
+                        s.source,
+                        s.trigger.modifier,
+                        s.trigger.long,
+                        s.trigger.double,
+                    ))
+                {
                     return Some(format!(
                         "{} has multiple sequences on {}. Choose different triggers.",
                         p.name, SRC[s.source]
@@ -496,6 +503,7 @@ fn feedback(
     Ok(())
 }
 pub struct Bridge {
+    pub events: mpsc::Receiver<usize>,
     pub stats: std::sync::Arc<std::sync::Mutex<crate::scope::Live>>,
     watch: Option<mpsc::Sender<()>>,
     pub switched: Option<mpsc::Receiver<usize>>,
@@ -520,6 +528,13 @@ impl Bridge {
             thread::Builder::new()
                 .name("game-profiles".into())
                 .spawn(move || {
+                    if bank
+                        .list
+                        .iter()
+                        .any(|p| p.actions.game.to_lowercase().contains("steam:"))
+                    {
+                        let _ = crate::games::steam();
+                    }
                     let mut current = bank.index;
                     loop {
                         let next = crate::actions::match_running(&bank.list, bank.index);
@@ -549,6 +564,7 @@ impl Bridge {
     pub fn slot(src: &pad::Device, p: Profile, slot: usize) -> io::Result<Self> {
         let stats = std::sync::Arc::new(std::sync::Mutex::new(crate::scope::Live::default()));
         let meter = stats.clone();
+        let (send, events) = mpsc::sync_channel(8);
         let mut lights = crate::lighting::Driver::default();
         let mut raw = pad::Device::select(Some(&src.identity))?;
         raw.lock_output()?;
@@ -603,7 +619,7 @@ impl Bridge {
                         let now = Instant::now();
                         let gap = now.duration_since(last);
                         last = now;
-                        lights.tick(&raw, &p, f, now, gap, slot, None);
+                        lights.tick(&raw, &p, f, now, gap, slot, engine.led);
                         if let Ok(mut m) = meter.try_lock() {
                             m.add(gap.as_micros() as u64);
                             m.color = lights.last();
@@ -613,6 +629,12 @@ impl Bridge {
                             continue;
                         }
                         let out = engine.process(&p, f, last);
+                        if let Some(action) = engine.action {
+                            if action == 2 {
+                                p.actions.gyro = !p.actions.gyro;
+                            }
+                            let _ = send.try_send(action);
+                        }
                         send_virtual(&mut v, p.output_mode, out, &mut prev)?;
                         aux.apply(engine.keys, engine.delta)?;
                         if let Ok(mut m) = meter.try_lock() {
@@ -632,6 +654,7 @@ impl Bridge {
             })?;
         Ok(Self {
             stats,
+            events,
             watch: None,
             switched: None,
             changes,

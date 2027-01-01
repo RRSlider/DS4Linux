@@ -5,6 +5,7 @@ mod desktop;
 #[path = "editor.rs"]
 mod editor;
 pub struct Controls {
+    attached: Option<String>,
     scope: crate::scope::Scope,
     updates: crate::release::Updates,
     dsu: Option<crate::dsu::Stream>,
@@ -68,6 +69,7 @@ impl Default for Controls {
         let prefs = editor::Preferences::load();
         Self {
             tray: None,
+            attached: None,
             scope: Default::default(),
             updates: Default::default(),
             more: Default::default(),
@@ -206,6 +208,7 @@ impl Controls {
         self.dsu = None;
         self.worker = None;
         self.recording = None;
+        self.attached = None;
         self.scope = Default::default();
         self.axes.clear();
         self.latest = crate::pad::Frame {
@@ -234,6 +237,30 @@ impl Controls {
         if let Some(rx) = self.worker.as_ref().and_then(|w| w.switched.as_ref()) {
             for next in rx.try_iter() {
                 self.active = Some(next)
+            }
+        }
+        if let Some(w) = self.worker.as_ref() {
+            if let Ok(action) = w.events.try_recv() {
+                match action {
+                    1 => self.notice = format!("Battery   {status}"),
+                    2 => self.notice = "Gyro toggled for this session".into(),
+                    3 => {
+                        let next = (self.current() + 1) % self.bank.list.len();
+                        if w.changes.send(self.bank.list[next].clone()).is_ok() {
+                            self.active = Some(next);
+                            self.notice = "Profile changed until next automatic switch".into();
+                        }
+                    }
+                    4 => {
+                        if let Some(d) = dev {
+                            match pulse(d, self.bank.list[self.current()].gain) {
+                                Ok(f) => self.fx = Some(f),
+                                Err(e) => self.notice = e.to_string(),
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         if self.recording.is_some() {

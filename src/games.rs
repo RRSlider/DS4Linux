@@ -18,7 +18,7 @@ impl Feed {
 pub struct Helper {
     _bus: zbus::blocking::Connection,
     script: PathBuf,
-    tag: String,
+    tags: Vec<String>,
 }
 fn kwin(args: &[&str]) -> Result<String, String> {
     let o = Command::new("/usr/bin/qdbus6")
@@ -47,24 +47,41 @@ impl Helper {
                 .join(format!("{tag}.js"));
 
         let body = format!(
-            r#"function report() {{ let w=workspace.activeWindow; callDBus("{name}","/Focus","org.ds4linux.Focus","Changed",String(w?w.pid:0),function(){{}}); }} report(); workspace.windowActivated.connect(report);"#
+            r#"function report() {{ var w=workspace.activeWindow; callDBus("{name}","/Focus","org.ds4linux.Focus","Changed",String(w?w.pid:0)); }} report(); workspace.windowActivated.connect(report);"#
         );
         fs::write(&script, body).map_err(|e| e.to_string())?;
-        let helper = Self {
+        let mut helper = Self {
             _bus: bus,
             script,
-            tag,
+            tags: vec![],
         };
-        let id = kwin(&[
-            "/Scripting",
-            "org.kde.kwin.Scripting.loadScript",
-            helper.script.to_str().unwrap_or(""),
-            &helper.tag,
-        ])?
-        .parse::<u32>()
-        .map_err(|_| "KWin declined script")?;
-        kwin(&[&format!("/Scripting/Script{id}"), "org.kde.kwin.Script.run"])?;
-        for _ in 0..20 {
+        // KWin sometimes reuses a numeric ID still occupied by another script.
+        // Never run or stop a pre-existing object. Release only our own named registrations.
+        let mut started = false;
+        for index in 0..8 {
+            let before = kwin(&[])?;
+            let label = format!("{tag}_{index}");
+            let id = kwin(&[
+                "/Scripting",
+                "org.kde.kwin.Scripting.loadScript",
+                helper.script.to_str().unwrap_or(""),
+                &label,
+            ])?
+            .parse::<u32>()
+            .map_err(|_| "KWin declined script")?;
+            helper.tags.push(label);
+            let object = format!("/Scripting/Script{id}");
+            if before.lines().any(|v| v.trim() == object) {
+                continue;
+            }
+            kwin(&[&object, "org.kde.kwin.Script.run"])?;
+            started = true;
+            break;
+        }
+        if !started {
+            return Err("No KWin focus response. All script slots busy.".into());
+        }
+        for _ in 0..50 {
             if READY.load(Ordering::Acquire) {
                 break;
             }
@@ -78,19 +95,18 @@ impl Helper {
 }
 impl Drop for Helper {
     fn drop(&mut self) {
-        let _ = kwin(&[
-            "/Scripting",
-            "org.kde.kwin.Scripting.unloadScript",
-            &self.tag,
-        ]);
+        for tag in self.tags.iter().rev() {
+            let _ = kwin(&["/Scripting", "org.kde.kwin.Scripting.unloadScript", tag]);
+        }
         let _ = fs::remove_file(&self.script);
+        READY.store(false, Ordering::Release);
         FOCUS.store(0, Ordering::Relaxed);
     }
 }
 pub fn focus() -> Option<HashSet<String>> {
     let pid = FOCUS.load(Ordering::Relaxed);
     if pid == 0 {
-        return None;
+        return READY.load(Ordering::Acquire).then(HashSet::new);
     }
     let mut out = HashSet::new();
     process(&PathBuf::from(format!("/proc/{pid}")), &mut out);
@@ -125,6 +141,7 @@ pub fn steam() -> Vec<(String, String)> {
         roots.insert(root);
     }
     let mut games = vec![];
+    let mut dirs = std::collections::HashMap::new();
     for root in roots {
         if let Ok(files) = fs::read_dir(root.join("steamapps")) {
             for file in files.flatten() {
@@ -139,18 +156,32 @@ pub fn steam() -> Vec<(String, String)> {
                 };
                 if let Ok(data) = fs::read_to_string(file.path()) {
                     if let Some(name) = data.lines().find_map(|l| vdf(l, "name")) {
+                        if let Some(folder) = data.lines().find_map(|l| vdf(l, "installdir")) {
+                            dirs.insert(folder.to_lowercase(), id);
+                        }
                         games.push((name.to_owned(), format!("steam:{id}")))
                     }
                 }
             }
         }
     }
+    *LIBRARY.write().unwrap() = dirs;
     games.sort();
     games.dedup();
     games
 }
+static LIBRARY: std::sync::LazyLock<std::sync::RwLock<std::collections::HashMap<String, u32>>> =
+    std::sync::LazyLock::new(Default::default);
 fn add_path(p: &str, out: &mut HashSet<String>) {
     let p = p.replace('\\', "/").to_lowercase();
+    if let Some(game) = p
+        .split_once("/steamapps/common/")
+        .and_then(|(_, s)| s.split('/').next())
+    {
+        if let Some(id) = LIBRARY.read().unwrap().get(game) {
+            out.insert(format!("steam:{id}"));
+        }
+    }
     if let Some(t) = p
         .split("/compatdata/")
         .nth(1)
@@ -178,6 +209,7 @@ pub fn process(dir: &Path, out: &mut HashSet<String>) {
     let name = comm.trim().to_lowercase();
     out.insert(name.clone());
     if let Ok(exe) = fs::read_link(dir.join("exe")) {
+        add_path(&exe.to_string_lossy(), out);
         out.insert(exe.to_string_lossy().to_lowercase());
         if let Some(n) = exe.file_name() {
             out.insert(n.to_string_lossy().to_lowercase());
@@ -248,7 +280,10 @@ fn installed() {
 #[ignore]
 fn kwin_session_or_fallback() {
     match Helper::run() {
-        Ok(_h) => assert!(READY.load(Ordering::Acquire)),
+        Ok(_h) => {
+            assert!(READY.load(Ordering::Acquire));
+            println!("KWin callback received");
+        }
         Err(e) => {
             println!("{e}");
             assert!(focus().is_none());
