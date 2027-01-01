@@ -558,13 +558,12 @@ ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes
 ui.set_min_width(ui.available_width());
 ui.horizontal(|ui|{ui.strong("Output");ui.add_enabled_ui(unlocked,|ui|{ComboBox::from_id_salt("output").selected_text(MODES[p.output_mode]).show_ui(ui,|ui|{for(i,m)in MODES.iter().enumerate(){if !cfg!(windows)||i<=3{ui.selectable_value(&mut p.output_mode,i,*m);}}});});});
 if !cfg!(windows) && p.output_mode==4 {ui.checkbox(&mut p.native_click,"Also pass through physical touch click (can cause double input)");}
-#[cfg(not(windows))]
 ui.add_enabled_ui(unlocked,|ui|{
-#[cfg(not(windows))]
 ui.collapsing("Hardware and reconnect",|ui|{
+#[cfg(not(windows))]{
 ui.checkbox(&mut p.persistent,"Keep Xbox / evdev slot for 30 seconds on disconnect");
 if p.persistent {ui.checkbox(&mut p.reserve,"Reserve until Stop instead • wait for this controller");}
-ui.checkbox(&mut p.join,"Join left and right Joy-Con (requires exactly one opposite pad)");
+ui.checkbox(&mut p.join,"Join left and right Joy-Con (requires exactly one opposite pad)");}
 ui.label("DualSense trigger resistance • experimental • zero disables");
 for i in 0..2{ui.add(Slider::new(&mut p.force[i],0..=100).text(["L2","R2"][i]));if p.force[i]>0{ui.add(Slider::new(&mut p.onset[i],0..=255).text("Resistance starts at"));}}
 });});

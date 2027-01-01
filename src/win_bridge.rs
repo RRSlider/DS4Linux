@@ -103,6 +103,34 @@ fn target(mode: usize) -> io::Result<Option<Target>> {
         )),
     }
 }
+struct TriggerGuard<'a>(&'a pad::Device, bool);
+impl TriggerGuard<'_> {
+    fn apply(&mut self, p: &Profile) -> io::Result<()> {
+        if !matches!(self.0.pid, 0xce6 | 0xdf2) {
+            return Ok(());
+        }
+        let active = p.force != [0; 2];
+        if active || self.1 {
+            self.1 = true;
+            write(
+                self.0,
+                &crate::hardware::dual(self.0.bt, None, Some(p.force), p.onset),
+            )?;
+            self.1 = active;
+        }
+        Ok(())
+    }
+}
+impl Drop for TriggerGuard<'_> {
+    fn drop(&mut self) {
+        if self.1 {
+            let _ = write(
+                self.0,
+                &crate::hardware::dual(self.0.bt, None, Some([0; 2]), [0; 2]),
+            );
+        }
+    }
+}
 fn write(d: &pad::Device, bytes: &[u8]) -> io::Result<()> {
     // Native hidapi can report zero on synchronous success or include HID padding.
     let written = match d.hid.write(bytes) {
@@ -228,6 +256,8 @@ impl Bridge {
                 let mut game = crate::sony::Feedback::default();
                 let mut sent = [0; 2];
                 let mut guard = MotorGuard(&d, false);
+                let mut triggers = TriggerGuard(&d, false);
+                triggers.apply(&p)?;
                 while let Err(mpsc::TryRecvError::Empty) = rx.try_recv() {
                     while let Ok(next) = updates.try_recv() {
                         aux.apply(0, [0; 2], 0)?;
@@ -246,6 +276,9 @@ impl Bridge {
                         sent = [0; 2];
                         engine = Default::default();
                         lights = Default::default();
+                        if p.force != next.force || p.onset != next.onset {
+                            triggers.apply(&next)?;
+                        }
                         p = next;
                     }
                     if until.is_some_and(|t| Instant::now() >= t) {

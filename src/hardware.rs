@@ -39,7 +39,7 @@ pub fn ds3(b: &[u8]) -> Option<Frame> {
         ..Default::default()
     })
 }
-fn dual(bt: bool, rgb: Option<[u8; 3]>, force: Option<[u8; 2]>, start: [u8; 2]) -> Vec<u8> {
+pub fn dual(bt: bool, rgb: Option<[u8; 3]>, force: Option<[u8; 2]>, start: [u8; 2]) -> Vec<u8> {
     let mut b = vec![0; if bt { 78 } else { 48 }];
     let n = if bt {
         b[..3].copy_from_slice(&[0x31, 0, 0x10]);
@@ -189,4 +189,17 @@ fn packets() {
         ..f
     };
     assert_eq!(join(a, b).axis, [1, 2, 3, 4]);
+}
+#[test]
+fn trigger_off() {
+    for bt in [false, true] {
+        let n = if bt { 2 } else { 0 };
+        let reset = dual(bt, None, Some([0, 0]), [255, 255]);
+        for side in [11, 22] {
+            assert_eq!(&reset[n + side..n + side + 3], &[5, 0, 0]);
+        }
+        if bt {
+            assert_eq!(crc(0xa2, &reset[..74]).to_le_bytes(), reset[74..]);
+        }
+    }
 }

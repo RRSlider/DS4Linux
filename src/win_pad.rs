@@ -1,5 +1,5 @@
 // Windows uses a separate shared HID handle for each reader.
-use super::{crc, parse_for, Frame};
+use super::{parse_for, wireless, Frame};
 use hidapi::{BusType, HidApi, HidDevice};
 use std::{io, path::PathBuf};
 pub struct Device {
@@ -80,11 +80,12 @@ impl Device {
                 return Ok(None);
             }
         };
-        if size == 78 && crc(0xa1, &b[..74]).to_le_bytes() != b[74..78] {
-            self.rejected.set(self.rejected.get() + 1);
-            return Ok(None);
-        }
-        let Some(f) = parse_for(self.pid, &b[..size]) else {
+        let frame = if self.bt {
+            wireless(self.pid, &b[..size])
+        } else {
+            parse_for(self.pid, &b[..size])
+        };
+        let Some(f) = frame else {
             self.rejected.set(self.rejected.get() + 1);
             return Ok(None);
         };

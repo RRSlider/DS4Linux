@@ -135,6 +135,12 @@ pub fn model(pid: u16) -> Option<&'static str> {
         _ => None,
     }
 }
+fn wireless(pid: u16, b: &[u8]) -> Option<Frame> {
+    match (b.first(), b.len()) {
+        (Some(1), 10) | (Some(0x11 | 0x31), 78) => parse_for(pid, b),
+        _ => None,
+    }
+}
 fn parse_for(pid: u16, b: &[u8]) -> Option<Frame> {
     if pid == 0x268 {
         return crate::hardware::ds3(b);
@@ -334,13 +340,12 @@ impl Device {
         }
         match res {
             Ok(n) if n > 0 && self.pid >= 0x2000 && !matches!(b[0], 0x21 | 0x30) => Ok(None),
-            Ok(78)
-                if self.bt
-                    && matches!(b[0], 0x11 | 0x31)
-                    && crc(0xa1, &b[..74]).to_le_bytes() != b[74..78] =>
-            {
-                self.rejected += 1;
-                Ok(None)
+            Ok(n) if self.bt && n > 0 && matches!(self.pid, 0x5c4 | 0x9cc | 0xce6 | 0xdf2) => {
+                let f = wireless(self.pid, &b[..n]);
+                if f.is_none() {
+                    self.rejected += 1;
+                }
+                Ok(f)
             }
             Ok(n) => parse_for(self.pid, &b[..n]).map(Some).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "Lost HID report stream")
@@ -462,5 +467,26 @@ impl Device {
         {
             self.rejected
         }
+    }
+}
+#[test]
+fn wireless_recovery() {
+    for (pid, id) in [(0x9cc, 0x11), (0xce6, 0x31)] {
+        let mut b = [0; 78];
+        b[0] = id;
+        let sum = crc(0xa1, &b[..74]);
+        b[74..].copy_from_slice(&sum.to_le_bytes());
+        for n in 0..78 {
+            assert!(wireless(pid, &b[..n]).is_none());
+        }
+        for i in 1..78 {
+            b[i] ^= 1;
+            assert!(wireless(pid, &b).is_none());
+            b[i] ^= 1;
+            assert!(!wireless(pid, &b).unwrap().basic);
+        }
+        let mut basic = [0; 10];
+        basic[0] = 1;
+        assert!(wireless(pid, &basic).unwrap().basic);
     }
 }

@@ -373,6 +373,17 @@ impl Controls {
                     ui.label("Connect a DualShock 4 or DualSense by USB or pair Wireless Controller in Bluetooth settings.");
                     return;
                 };
+                if d.bt {
+                    if self.latest.basic {
+                        ui.colored_label(Color32::from_rgb(209,135,34),"Basic Bluetooth reports • motion and touch unavailable. Reconnect or use USB for full input.");
+                    }
+                    if d.rejected_count() != 0 {
+                        ui.label(format!(
+                            "{} invalid wireless reports discarded. Try USB if tracking skips.",
+                            d.rejected_count()
+                        ));
+                    }
+                }
                 card().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     Grid::new("devices")
