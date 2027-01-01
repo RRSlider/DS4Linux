@@ -145,11 +145,19 @@ pub fn running() -> HashSet<String> {
 pub fn choose(list: &[Profile], names: &HashSet<String>, fallback: usize) -> usize {
     list.iter()
         .position(|p| {
-            p.actions
-                .game
-                .split(',')
-                .map(str::trim)
-                .any(|s| !s.is_empty() && names.contains(&s.to_lowercase()))
+            p.actions.game.split(',').map(str::trim).any(|s| {
+                let rule = s.to_lowercase();
+                if let Some(part) = rule.strip_prefix("title:") {
+                    let part = part.trim();
+                    !part.is_empty()
+                        && names
+                            .iter()
+                            .filter_map(|v| v.strip_prefix("\0"))
+                            .any(|title| title.contains(part))
+                } else {
+                    !s.is_empty() && names.contains(&rule)
+                }
+            })
         })
         .unwrap_or(fallback)
 }
@@ -1104,17 +1112,16 @@ pub fn match_running(list: &[Profile], fallback: usize) -> usize {
         })
         .map(|(i, _)| i)
         .collect();
-    if matches.len() > 1 || matches.iter().any(|i| list[*i].actions.foreground) {
+    if list
+        .iter()
+        .any(|p| p.actions.game.to_lowercase().contains("title:"))
+        || matches.len() > 1
+        || matches.iter().any(|i| list[*i].actions.foreground)
+    {
         if let Some(focus) = focused_x11() {
-            for &i in &matches {
-                if list[i]
-                    .actions
-                    .game
-                    .split(',')
-                    .any(|g| focus.contains(&g.trim().to_lowercase()))
-                {
-                    return i;
-                }
+            let hit = choose(list, &focus, usize::MAX);
+            if hit != usize::MAX {
+                return hit;
             }
         }
     }
@@ -1145,6 +1152,11 @@ fn focused_x11() -> Option<HashSet<String>> {
     let dir = std::path::PathBuf::from(format!("/proc/{pid}"));
     let mut result = HashSet::new();
     crate::games::process(&dir, &mut result);
+    if let Some(title) = read(&["-id", id, "_NET_WM_NAME"])
+        .and_then(|v| v.split_once(" = ").map(|(_, t)| t.trim().to_lowercase()))
+    {
+        result.insert(format!("\0{title}"));
+    }
     result.insert(
         fs::read_to_string(dir.join("comm"))
             .ok()?
@@ -1805,4 +1817,22 @@ fn momentum_and_hip() {
         }
         assert!((32..=35).contains(&sum), "{sum}");
     }
+}
+
+#[test]
+fn title_rules() {
+    let mut p = Profile::default();
+    p.actions.game = "title: , TITLE: Test game".into();
+    assert_eq!(
+        choose(
+            std::slice::from_ref(&p),
+            &HashSet::from(["test game".into()]),
+            1
+        ),
+        1
+    );
+    assert_eq!(
+        choose(&[p], &HashSet::from(["\0my test game 2".into()]), 1),
+        0
+    );
 }

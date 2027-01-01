@@ -610,8 +610,8 @@ ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes
         if self.tab == 1 {
             card().show(ui,|ui|{
 ui.set_min_width(ui.available_width());
-ui.horizontal(|ui|{ui.strong("Output");ui.add_enabled_ui(unlocked,|ui|{ComboBox::from_id_salt("output").selected_text(MODES[p.output_mode]).show_ui(ui,|ui|{for(i,m)in MODES.iter().enumerate(){if !cfg!(windows)||i<=3{ui.selectable_value(&mut p.output_mode,i,*m);}}});});});
-if !cfg!(windows) && p.output_mode==4 {ui.checkbox(&mut p.native_click,"Also pass through physical touch click (can cause double input)");}
+ui.horizontal(|ui|{ui.strong("Output");ui.add_enabled_ui(unlocked,|ui|{ComboBox::from_id_salt("output").selected_text(MODES[p.output_mode]).show_ui(ui,|ui|{for(i,m)in MODES.iter().enumerate(){ui.selectable_value(&mut p.output_mode,i,*m);}});});});
+if p.output_mode==4 {ui.checkbox(&mut p.native_click,"Also pass through physical touch click (can cause double input)");}
 ui.add_enabled_ui(unlocked,|ui|{
 ui.collapsing("Hardware and reconnect",|ui|{
 #[cfg(not(windows))]{
@@ -621,9 +621,11 @@ ui.checkbox(&mut p.join,"Join left and right Joy-Con (requires exactly one oppos
 ui.label("DualSense trigger resistance • experimental • zero disables");
 for i in 0..2{ui.add(Slider::new(&mut p.force[i],0..=100).text(["L2","R2"][i]));if p.force[i]>0{ui.add(Slider::new(&mut p.onset[i],0..=255).text("Resistance starts at"));}}
 });});
-#[cfg(windows)]{ui.label("Keyboard / mouse and Native work without a virtual driver. Xbox and basic PS4 require ViGEmBus. The physical pad remains visible to games.");
-if p.output_mode<=1 {ui.label("For double input, allow DS4Linux.exe in HidHide before hiding only the physical pad. Leave virtual pads visible.");}
-if p.output_mode==4{ui.colored_label(Color32::DARK_RED,"Linux output type. Choose Xbox, Keyboard / mouse or Native.");}}
+#[cfg(windows)]{ui.label("Keyboard / mouse and Native work without a virtual driver. Xbox and PS4 require ViGEmBus. The physical pad remains visible to games.");
+if matches!(p.output_mode,0|1|4) {ui.label("For double input, allow DS4Linux.exe in HidHide before hiding only the physical pad. Leave virtual pads visible.");}
+let client=std::path::Path::new(r"C:\Program Files\Nefarius Software Solutions\HidHide\x64\HidHideClient.exe");
+if client.is_file() && ui.button("Open HidHide configuration").clicked(){if let Err(e)=std::process::Command::new(client).spawn(){self.notice=e.to_string()}}
+if p.output_mode==4{ui.label("Experimental motion and two contacts. Choose basic PS4 if your driver rejects extended reports.");}}
 #[cfg(not(windows))] if p.output_mode==4 {ui.label("Requires wired DS4 and access to /dev/uhid. Select evdev if unavailable.");}
 #[cfg(not(windows))]
 if p.output_mode==1 {ui.label("If SDL games miss the virtual pad, launch the game with SDL_JOYSTICK_HIDAPI_PS4=0");}
@@ -747,7 +749,11 @@ ui.end_row();
                 }
                 ui.colored_label(
                     muted(),
-                    if cfg!(windows){"Motor tests and macro steps only. Game vibration forwarding is unavailable."}else{"Intensity also scales game rumble through the virtual Xbox controller."},
+                    if cfg!(windows) {
+                        "Xbox forwards game vibration. PS4 outputs support local effects only."
+                    } else {
+                        "Intensity also scales game rumble through the virtual Xbox controller."
+                    },
                 );
             });
         }

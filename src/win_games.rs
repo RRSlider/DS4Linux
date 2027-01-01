@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
     System::Diagnostics::ToolHelp::*,
-    UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId},
 };
 fn processes() -> (HashSet<String>, HashSet<String>) {
     let mut all = HashSet::new();
@@ -11,7 +11,16 @@ fn processes() -> (HashSet<String>, HashSet<String>) {
     // Toolhelp writes into an initialized fixed-size entry. The snapshot is owned here.
     unsafe {
         let mut pid = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+        let w = GetForegroundWindow();
+        GetWindowThreadProcessId(w, &mut pid);
+        let mut title = [0u16; 1024];
+        let n = GetWindowTextW(w, title.as_mut_ptr(), 1024);
+        if n > 0 {
+            active.insert(format!(
+                "\0{}",
+                String::from_utf16_lossy(&title[..n as usize]).to_lowercase()
+            ));
+        }
         let h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if h != INVALID_HANDLE_VALUE {
             let mut p = PROCESSENTRY32W {

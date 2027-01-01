@@ -239,6 +239,25 @@ impl Slots {
         if self.slots.is_empty() {
             ui.label("Connect another controller for slots 2–4.");
         }
+        self.slots.sort_by_key(|s| s.number);
+        if self.slots.len() > 1 && self.active() == 0 {
+            ui.label(
+                "Order for this session. Start slots in order for games that use connection order.",
+            );
+            for i in 1..self.slots.len() {
+                if ui
+                    .small_button(format!(
+                        "Swap slots {} and {}",
+                        self.slots[i - 1].number + 2,
+                        self.slots[i].number + 2
+                    ))
+                    .clicked()
+                {
+                    let (left, right) = self.slots.split_at_mut(i);
+                    std::mem::swap(&mut left[i - 1].number, &mut right[0].number);
+                }
+            }
+        }
         ui.label("Secondary shortcuts support gyro toggle and Stop all. Battery, profile and pulse shortcuts use player 1 only.");
         for s in &mut self.slots {
             let i = s.number;

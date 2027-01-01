@@ -111,3 +111,61 @@ fn usb_mapping() {
     assert_eq!(&r[1..10], &[0, 128, 128, 255, 39, 8, 254, 0, 90]);
     assert_eq!(&b[10..], &r[10..]);
 }
+
+#[cfg(any(windows, test))]
+pub fn extended(
+    f: crate::pad::Frame,
+    v: [i32; 19],
+    click: bool,
+    count: u8,
+    elapsed: Duration,
+) -> [u8; 63] {
+    let mut b = mapped([0; 64], v, false);
+    b[7] |= count << 2;
+    if click && f.buttons & (1 << 13) != 0 {
+        b[7] |= 2;
+    }
+    b[10..12].copy_from_slice(&((elapsed.as_micros() * 3 / 16) as u16).to_le_bytes());
+    for (pair, value) in b[13..25].as_chunks_mut::<2>().0.iter_mut().zip(f.motion) {
+        pair.copy_from_slice(&value.to_le_bytes())
+    }
+    b[30] = 0x1a;
+    b[33] = 1;
+    b[34] = count;
+    for (id, point) in f.touch.iter().enumerate() {
+        let n = 35 + id * 4;
+        if let Some((x, y)) = *point {
+            b[n..n + 4].copy_from_slice(&[
+                id as u8,
+                x as u8,
+                ((x >> 8) & 15) as u8 | (y as u8) << 4,
+                (y >> 4) as u8,
+            ]);
+        } else {
+            b[n] = 128;
+        }
+    }
+    b[1..].try_into().unwrap()
+}
+#[test]
+fn extended_roundtrip() {
+    use crate::pad::Frame;
+    let f = Frame {
+        buttons: 8192,
+        motion: [-32768, 32767, -5, 4, 7, 2],
+        touch: [Some((1919, 941)), Some((345, 678))],
+        ..Default::default()
+    };
+    let mut v = [0; 19];
+    v[0] = 1;
+    v[15] = 246;
+    let mut b = [1; 64];
+    b[1..].copy_from_slice(&extended(f, v, true, 255, Duration::from_micros(160)));
+    let decoded = Frame::parse(&b).unwrap();
+    assert_eq!(decoded.touch, f.touch);
+    assert_eq!(decoded.motion, f.motion);
+    assert_eq!(decoded.trigger, [246, 0]);
+    assert_eq!(decoded.buttons & 8194, 8194);
+    assert_eq!(b[10], 30);
+    assert_eq!(extended(f, v, false, 0, Duration::ZERO)[6] & 2, 0);
+}

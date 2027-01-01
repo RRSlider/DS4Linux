@@ -622,7 +622,9 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
                             ui.strong("Priority");
                             ui.strong("Profile");
                             ui.strong("Player");
-                            ui.strong("Game executables");
+                            ui.strong("Game rules").on_hover_text(
+                                "Use title:fragment to match part of a focused window title",
+                            );
                             ui.end_row();
                             for (i, p) in self.bank.list.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
@@ -644,7 +646,7 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
                                     unlocked,
                                     TextEdit::singleline(&mut p.actions.game)
                                         .desired_width(370.)
-                                        .hint_text("game.exe, another-game"),
+                                        .hint_text("game.exe, title:game name"),
                                 );
                                 ui.end_row();
                             }

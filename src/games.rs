@@ -7,10 +7,12 @@ use std::{
 };
 static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static FOCUS: AtomicU32 = AtomicU32::new(0);
+static TITLE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 struct Feed;
 #[zbus::interface(name = "org.ds4linux.Focus")]
 impl Feed {
-    fn changed(&self, pid: String) {
+    fn changed(&self, pid: String, caption: String) {
+        *TITLE.lock().unwrap() = caption.to_lowercase();
         READY.store(true, Ordering::Release);
         FOCUS.store(pid.parse().unwrap_or(0), Ordering::Relaxed);
     }
@@ -47,7 +49,7 @@ impl Helper {
                 .join(format!("{tag}.js"));
 
         let body = format!(
-            r#"function report() {{ var w=workspace.activeWindow; callDBus("{name}","/Focus","org.ds4linux.Focus","Changed",String(w?w.pid:0)); }} report(); workspace.windowActivated.connect(report);"#
+            r#"function report() {{ var w=workspace.activeWindow; callDBus("{name}","/Focus","org.ds4linux.Focus","Changed",String(w?w.pid:0),String(w?w.caption:"")); }} var prev=null; function watch() {{ if(prev) prev.captionChanged.disconnect(report); prev=workspace.activeWindow; if(prev) prev.captionChanged.connect(report); report(); }} watch(); workspace.windowActivated.connect(watch);"#
         );
         fs::write(&script, body).map_err(|e| e.to_string())?;
         let mut helper = Self {
@@ -110,7 +112,8 @@ pub fn focus() -> Option<HashSet<String>> {
     }
     let mut out = HashSet::new();
     process(&PathBuf::from(format!("/proc/{pid}")), &mut out);
-    (!out.is_empty()).then_some(out)
+    out.insert(format!("\0{}", TITLE.lock().unwrap()));
+    Some(out)
 }
 fn vdf<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let mut parts = line.split('"');

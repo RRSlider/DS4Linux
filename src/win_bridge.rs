@@ -5,7 +5,7 @@ pub const MODES: [&str; 5] = [
     "PS4 basic (ViGEmBus)",
     "Keyboard / mouse only",
     "Native passthrough",
-    "Extended HID • Linux only",
+    "PS4 extended (ViGEmBus, experimental)",
 ];
 fn xbox(v: [i32; 19]) -> XGamepad {
     let mut b = 0;
@@ -58,10 +58,16 @@ fn report(v: [i32; 19]) -> DS4Report {
     }
 }
 impl Target {
-    fn send(&mut self, v: [i32; 19]) -> io::Result<()> {
+    fn send(&mut self, v: [i32; 19], ex: Option<[u8; 63]>) -> io::Result<()> {
         match self {
             Self::Xbox(_, x) => x.update(&xbox(v)),
-            Self::Sony(x) => x.update(&report(v)),
+            Self::Sony(x) => {
+                if let Some(bytes) = ex {
+                    x.update_ex(&bytes)
+                } else {
+                    x.update(&report(v))
+                }
+            }
         }
         .map_err(io::Error::other)
     }
@@ -88,7 +94,7 @@ fn target(mode: usize) -> io::Result<Option<Target>> {
             q.as_mut().request();
             Ok(Some(Target::Xbox(q, x)))
         }
-        1 => {
+        1 | 4 => {
             let mut x = DualShock4Wired::new(
                 Client::connect().map_err(io::Error::other)?,
                 TargetId::DUALSHOCK4_WIRED,
@@ -252,6 +258,8 @@ impl Bridge {
                 let mut aux = crate::aux::Output::default();
                 let mut lights = crate::lighting::Driver::default();
                 let mut last = Instant::now();
+                let epoch = last;
+                let mut count = 0u8;
                 let mut until = None;
                 let mut game = crate::sony::Feedback::default();
                 let mut sent = [0; 2];
@@ -262,7 +270,7 @@ impl Bridge {
                     while let Ok(next) = updates.try_recv() {
                         aux.apply(0, [0; 2], 0)?;
                         if let Some(x) = gamepad.as_mut() {
-                            x.send([0; 19])?;
+                            x.send([0; 19], None)?;
                         }
                         if next.output_mode != p.output_mode {
                             gamepad = target(next.output_mode)?;
@@ -301,7 +309,24 @@ impl Bridge {
                     if p.output_mode != 3 {
                         out = engine.process(&p, f, now);
                         if let Some(x) = gamepad.as_mut() {
-                            x.send(out)?;
+                            count = count.wrapping_add(1);
+                            if p.output_mode == 4 && f.basic {
+                                return Err(io::Error::other(
+                                    "Extended PS4 requires full sensor reports",
+                                ));
+                            }
+                            x.send(
+                                out,
+                                (p.output_mode == 4).then(|| {
+                                    crate::sony::extended(
+                                        f,
+                                        out,
+                                        p.native_click,
+                                        count,
+                                        epoch.elapsed(),
+                                    )
+                                }),
+                            )?;
                             if let Some(raw) = x.feedback()? {
                                 game.sample(raw, &p, now);
                             }
