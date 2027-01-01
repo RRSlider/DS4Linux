@@ -149,6 +149,17 @@ impl Slots {
     pub fn claimed(&self, id: &str) -> bool {
         self.slots.iter().any(|s| s.id == id && s.resume.is_some())
     }
+    pub fn stop_requested(&self) -> bool {
+        let mut halt = false;
+        for slot in &self.slots {
+            if let Some(w) = &slot.worker {
+                for action in w.events.try_iter() {
+                    halt |= action == 5;
+                }
+            }
+        }
+        halt
+    }
     pub fn tick(&mut self, main: Option<&Device>) {
         if self
             .scan
@@ -228,6 +239,7 @@ impl Slots {
         if self.slots.is_empty() {
             ui.label("Connect another controller for slots 2–4.");
         }
+        ui.label("Secondary shortcuts support gyro toggle and Stop all. Battery, profile and pulse shortcuts use player 1 only.");
         for s in &mut self.slots {
             let i = s.number;
             s.chosen = s.chosen.min(bank.list.len() - 1);

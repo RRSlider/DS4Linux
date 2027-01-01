@@ -1,6 +1,7 @@
 use super::*;
 impl Controls {
     pub(super) fn stop_outputs(&mut self) {
+        self.preview_profile = None;
         self.resume = None;
         self.worker = None;
         self.active = None;
@@ -145,6 +146,9 @@ impl Controls {
         }
         if self.recording.is_some() && (self.page != 1 || self.tab != 4) {
             self.recording = None
+        }
+        if self.more.stop_requested() {
+            self.stop_outputs();
         }
         self.more.tick(dev);
         let running = self.worker.is_some();

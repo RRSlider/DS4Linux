@@ -8,6 +8,7 @@ pub struct Live {
     pub readback: Option<Snapshot>,
     pub mapped: [i32; 19],
     pub gap: u64,
+    pub gyro: Option<bool>,
     pub color: Option<[u8; 3]>,
     pub error: Option<String>,
     pub n: u64,
@@ -124,6 +125,13 @@ ui.label(&self.message);});
         }
         if let Some(w) = w {
             let v = w.stats.lock().unwrap().clone();
+            if let Some(g) = v.gyro {
+                ui.label(if g {
+                    "Session gyro enabled"
+                } else {
+                    "Session gyro disabled"
+                });
+            }
             if let Some(t) = v.waiting {
                 ui.label(format!(
                     "Reserved • waiting for the same controller • {t} s"

@@ -164,6 +164,7 @@ type Contact = ((i32, i32), (i32, i32), Instant);
 pub struct Engine {
     filter: crate::precision::Filter,
     pub wheel: i32,
+    pub gyro_override: bool,
     swiped: [bool; 2],
     swipe_pulse: [Option<(usize, Instant)>; 2],
     last_tap: Option<Instant>,
@@ -344,7 +345,7 @@ impl Engine {
         });
         let turn = self.flick.update(&a.motion, f, &mut o, dt);
         if !f.basic
-            && a.gyro
+            && (a.gyro ^ self.gyro_override)
             && ((a.gate == 14 && a.motion.second_gate == 14)
                 || if a.motion.toggle {
                     self.latched
@@ -549,6 +550,11 @@ impl Engine {
             let combined = raw.fract() + if i == 0 { turn } else { 0. };
             self.delta[i] = (raw as i32).clamp(-150, 150) + combined.trunc() as i32;
             self.fraction[i] = combined.fract();
+        }
+        for event in &self.events {
+            if *event == 2 {
+                self.gyro_override = !self.gyro_override;
+            }
         }
         self.keys = keys;
         o
@@ -1702,5 +1708,35 @@ fn directional_chord_release() {
             e.process(&p, f(0), t);
             assert_ne!(&e.process(&p, f(bit), t)[17..], &[0, 0]);
         }
+    }
+}
+
+#[test]
+fn session_toggle() {
+    let mut p = Profile::default();
+    p.actions.gate = 14;
+    p.actions.sequences.push(Sequence {
+        source: 1,
+        trigger: Trigger {
+            special: 2,
+            ..Default::default()
+        },
+        mode: 0,
+        steps: vec![],
+    });
+    let mut e = Engine::default();
+    let t = Instant::now();
+    for (i, b) in [0, 2, 0, 2, 0].into_iter().enumerate() {
+        let o = e.process(
+            &p,
+            Frame {
+                buttons: b,
+                axis: [128; 4],
+                motion: [0, 1000, 0, 0, 0, 0],
+                ..Default::default()
+            },
+            t + Duration::from_millis(i as u64 * 4),
+        );
+        assert_eq!(o[13] != 0, matches!(i, 2 | 3));
     }
 }

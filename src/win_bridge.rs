@@ -311,9 +311,6 @@ impl Bridge {
                         }
                         aux.apply(engine.keys, engine.delta, engine.wheel)?;
                         for &event in &engine.events {
-                            if event == 2 {
-                                p.actions.gyro = !p.actions.gyro;
-                            }
                             let _ = send.try_send(event);
                         }
                         game.expire(&p, now);
@@ -346,6 +343,7 @@ impl Bridge {
                     if let Ok(mut m) = meter.try_lock() {
                         m.add(gap.as_micros() as u64);
                         m.mapped = out;
+                        m.gyro = Some(p.actions.gyro ^ engine.gyro_override);
                         m.color = lights.last();
                         m.error = lights.error.clone();
                     }

@@ -935,9 +935,6 @@ impl Bridge {
                             drop(macro_fx.take());
                         }
                         for &action in &engine.events {
-                            if action == 2 {
-                                p.actions.gyro = !p.actions.gyro;
-                            }
                             let _ = send.try_send(action);
                         }
                         if let Some(x) = ext.as_mut() {
@@ -951,6 +948,7 @@ impl Bridge {
                         aux.scroll(engine.wheel)?;
                         if let Ok(mut m) = meter.try_lock() {
                             m.mapped = out;
+                            m.gyro = Some(p.actions.gyro ^ engine.gyro_override);
                         }
                     }
                     if let Some(dev) = v.as_mut() {

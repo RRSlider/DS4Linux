@@ -38,6 +38,7 @@ pub struct Settings {
     pub low: Rgb,
     mid: Rgb,
     pub warning: Rgb,
+    pub follow_color: bool,
     pub charging: Rgb,
     charged: Rgb,
     react: Rgb,
@@ -63,6 +64,7 @@ impl Default for Settings {
             low: [250, 45, 40],
             mid: [230, 172, 25],
             warning: [255, 30, 0],
+            follow_color: false,
             charging: [255, 110, 0],
             charged: [0, 230, 110],
             react: [255, 80, 140],
@@ -129,7 +131,7 @@ impl Settings {
         } else if s.charging {
             (self.charge, self.charging)
         } else if self.warn > 0 && s.battery.is_some_and(|b| b <= self.warn) {
-            (self.alarm, self.warning)
+            (self.alarm, if self.follow_color { c } else { self.warning })
         } else {
             (Effect::Normal, base)
         };
@@ -323,6 +325,7 @@ if l.mode == Mode::Off {
                     .suffix(" s"),
             );
         });
+        ui.checkbox(&mut l.follow_color,"Use current light color for low battery effects");
         for (name, v, c) in [
             ("Low charge", &mut l.alarm, &mut l.warning),
             ("Charging", &mut l.charge, &mut l.charging),
@@ -435,4 +438,21 @@ fn wheel_options() {
         l.color([0; 3], 0., State { slot: 2, ..s }),
         Some(l.palette[1])
     );
+}
+
+#[test]
+fn current_color_flash() {
+    let l = Settings {
+        alarm: Effect::Flash,
+        follow_color: true,
+        warning: [0; 3],
+        mode: Mode::Static,
+        ..Default::default()
+    };
+    let s = State {
+        battery: Some(10),
+        ..Default::default()
+    };
+    assert_eq!(l.color([0, 0, 255], 0., s), Some([0, 0, 204]));
+    assert_eq!(l.color([0, 0, 255], 1., s), Some([0; 3]));
 }

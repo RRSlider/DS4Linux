@@ -63,9 +63,19 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     out.write_all(bytes)?;
     out.sync_all()
 }
+const LIMIT: u64 = 4_000_000;
+fn export_profile(path: &Path, b: &Bank) -> io::Result<()> {
+    let data = serde_json::to_vec(b)?;
+    if data.len() as u64 > LIMIT || b.conflict().is_some() {
+        return Err(io::Error::other(
+            "Resolve conflicting actions or reduce the profile below 4 MB",
+        ));
+    }
+    write_new(path, &data)
+}
 fn import(path: &Path) -> io::Result<Profile> {
-    if !path.is_absolute() || !path.is_file() || path.metadata()?.len() > 1_000_000 {
-        return Err(io::Error::other("Choose a DS4Linux profile under 1 MB"));
+    if !path.is_absolute() || !path.is_file() || path.metadata()?.len() > LIMIT {
+        return Err(io::Error::other("Choose a DS4Linux profile up to 4 MB"));
     }
     let bank = Bank::load(path)?;
     if bank.list.len() != 1 || bank.conflict().is_some() {
@@ -189,8 +199,7 @@ impl Controls {
                             index: 0,
                             list: vec![bank.list[bank.index].clone()],
                         };
-                        self.notice = match write_new(path, &serde_json::to_vec_pretty(&b).unwrap())
-                        {
+                        self.notice = match export_profile(path, &b) {
                             Ok(()) => "Exported profile".into(),
                             Err(e) => e.to_string(),
                         }

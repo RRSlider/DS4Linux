@@ -28,6 +28,7 @@ fn virtual_key(v: &str) -> Option<usize> {
 }
 fn simple_macro(v: &str) -> Option<Vec<crate::actions::Step>> {
     let mut held = Vec::new();
+    let mut changed = std::collections::HashSet::new();
     let mut steps = Vec::new();
     for token in v.split('/') {
         let n = token.parse::<u32>().ok()?;
@@ -35,6 +36,7 @@ fn simple_macro(v: &str) -> Option<Vec<crate::actions::Step>> {
             if steps.len() >= 128 {
                 return None;
             }
+            changed.clear();
             steps.push(crate::actions::Step {
                 ms: (n - 300).into(),
                 key: held.first().copied().unwrap_or(17),
@@ -43,7 +45,15 @@ fn simple_macro(v: &str) -> Option<Vec<crate::actions::Step>> {
                 rumble: [0, 0],
             });
         } else {
-            let k = virtual_key(token)?;
+            let k = match n {
+                256..=260 => 18 + (n - 256) as usize,
+                1..=6 => return None,
+                _ => virtual_key(token)?,
+            };
+            // Two changes before a wait cannot be encoded by a single held-state step.
+            if !changed.insert(k) {
+                return None;
+            }
             if let Some(i) = held.iter().position(|x| *x == k) {
                 held.remove(i);
             } else if held.len() < 18 {
@@ -164,7 +174,10 @@ pub fn load(path: &Path) -> io::Result<(Profile, String)> {
                                 match key.as_str() {
                                     "LowColor" => p.lighting.low = c,
                                     "ChargingColor" => p.lighting.charging = c,
-                                    "FlashColor" => p.lighting.warning = c,
+                                    "FlashColor" => {
+                                        p.lighting.follow_color = c == [0; 3];
+                                        p.lighting.warning = c;
+                                    }
                                     _ => p.rgb = c,
                                 }
                                 true
@@ -372,4 +385,17 @@ fn migration_integration() {
     assert_eq!(p.map[0], 81);
     assert_eq!(p.actions.sequences.len(), 1);
     assert!(report.contains("Macro/Circle"));
+}
+
+#[test]
+fn transition_loss_is_rejected() {
+    for v in [
+        "65/65/400/66/400/66",
+        "65/400/65/65/400/65",
+        "65/400/65/66/66",
+    ] {
+        assert!(simple_macro(v).is_none());
+    }
+    assert_eq!(simple_macro("256/400/256").unwrap()[0].key, 18);
+    assert_eq!(simple_macro("65/400/65/400/65/400/65").unwrap().len(), 3);
 }

@@ -203,6 +203,13 @@ impl Controls {
             self.preview_profile = Some(p.clone());
             self.preview = Default::default();
         }
+        if let Some(g) = self
+            .worker
+            .as_ref()
+            .and_then(|w| w.stats.try_lock().ok()?.gyro)
+        {
+            self.preview.gyro_override = g ^ p.actions.gyro;
+        }
         self.values = self.preview.process(p, f, std::time::Instant::now());
         self.scope.push(f, self.values);
         self.axes.push_back(f.axis);
