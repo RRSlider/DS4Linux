@@ -46,7 +46,6 @@ fn processes() -> (HashSet<String>, HashSet<String>) {
     }
     (all, active)
 }
-#[cfg(test)]
 pub fn running() -> HashSet<String> {
     processes().0
 }

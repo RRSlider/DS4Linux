@@ -32,6 +32,7 @@ pub struct Controls {
     latest: crate::pad::Frame,
     filter: String,
     import_notes: String,
+    steam_status: String,
     snapshot: Option<editor::Backup>,
     devices: bool,
     calibrating: bool,
@@ -135,6 +136,7 @@ impl Default for Controls {
             },
             filter: String::new(),
             import_notes: String::new(),
+            steam_status: String::new(),
             snapshot: None,
             devices: false,
             calibrating: false,
@@ -700,7 +702,10 @@ ui.end_row();
                     });
                     ui.monospace(format!("#{:02X}{:02X}{:02X}", p.rgb[0], p.rgb[1], p.rgb[2]));
                     if ui
-                        .add_enabled(unlocked && dev.is_some(), Button::new("Apply color"))
+                        .add_enabled(
+                            unlocked && dev.is_some() && !self.prefs.monitor,
+                            Button::new("Apply color"),
+                        )
                         .clicked()
                     {
                         let result = (|| {
@@ -752,7 +757,10 @@ ui.end_row();
                                 .text(["Heavy motor", "Light motor"][i]),
                         );
                         if ui
-                            .add_enabled(dev.is_some(), Button::new("Pulse 300 ms"))
+                            .add_enabled(
+                                dev.is_some() && !self.prefs.monitor,
+                                Button::new("Pulse 300 ms"),
+                            )
                             .clicked()
                         {
                             let mut gain = [0; 2];

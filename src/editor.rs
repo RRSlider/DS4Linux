@@ -9,6 +9,7 @@ use std::{
 pub(super) struct Preferences {
     pub calibration: std::collections::BTreeMap<String, ([i8; 4], [i16; 2], i16)>,
     pub links: std::collections::BTreeMap<String, String>,
+    pub monitor: bool,
     pub minimized: bool,
     pub dsu_windows: bool,
     pub idle_bt: u16,
@@ -23,6 +24,7 @@ impl Default for Preferences {
         Self {
             calibration: Default::default(),
             links: Default::default(),
+            monitor: false,
             minimized: false,
             dsu_windows: false,
             idle_bt: 0,
@@ -196,7 +198,14 @@ impl Controls {
                             .hint_text("Absolute .json or .xml path"),
                     );
                     let path = Path::new(&self.filename);
-                    if ui.button("Export").clicked() {
+                    if ui.button("Share tuning").on_hover_text("Save just stick and trigger settings to a new file").clicked(){
+ let b=Bank{index:0,list:vec![tuning_only(&bank.list[bank.index])]};
+ self.notice=export_profile(path,&b).map(|_|"Tuning saved without bindings or device settings".into()).unwrap_or_else(|e|e.to_string());
+ }
+ if ui.button("Import tuning only").on_hover_text("Create an inactive draft. Discard buttons, macros, rules, identity and hardware effects.").clicked(){
+ match import(path){Ok(p)=>{bank.index=bank.list.len();bank.list.push(tuning_only(&p));self.notice="Tuning imported. Choose a virtual output after reviewing the draft.".into();},Err(e)=>self.notice=e.to_string()}
+ }
+ if ui.button("Export").clicked() {
                         let b = Bank {
                             index: 0,
                             list: vec![bank.list[bank.index].clone()],
@@ -672,6 +681,7 @@ impl Backup {
         ));
         fs::create_dir_all(path.parent().unwrap())?;
         write_new(&recovery, &Self::encode(old, prefs, true)?)?;
+        self.settings.monitor = prefs.monitor;
         if !self.devices {
             self.settings.calibration.clone_from(&prefs.calibration);
             self.settings.links.clone_from(&prefs.links);
@@ -727,4 +737,51 @@ fn backup_privacy_and_validation() {
         b.bank.index = 2;
         assert!(Backup::decode(&serde_json::to_vec(&b).unwrap()).is_err());
     }
+}
+
+fn tuning_only(src: &Profile) -> Profile {
+    let t = &src.tuning;
+    Profile {
+        name: "Shared tuning".into(),
+        output_mode: 3,
+        grab: false,
+        zone: src.zone,
+        curves: src.curves,
+        flip: src.flip,
+        flip_x: src.flip_x,
+        swap: src.swap,
+        tuning: crate::tuning::Tuning {
+            precise: t.precise.clone(),
+            anti: t.anti,
+            max: t.max,
+            snap: t.snap,
+            custom: t.custom,
+            points: t.points,
+            trigger_min: t.trigger_min,
+            trigger_max: t.trigger_max,
+            trigger_curve: t.trigger_curve,
+            threshold: t.threshold,
+            debounce: t.debounce,
+            ..crate::tuning::Tuning::current()
+        },
+        ..Profile::default()
+    }
+}
+#[test]
+fn sharing_discards_actions() {
+    let mut p = Profile::desktop();
+    p.actions.game = "private".into();
+    p.tuning.outer = [25, 26];
+    p.force = [80, 90];
+    p.uid = "id".into();
+    p.zone = [5, 6];
+    let q = tuning_only(&p);
+    assert_eq!(q.zone, p.zone);
+    assert_eq!(q.output_mode, 3);
+    assert!(!q.grab);
+    assert_eq!(q.tuning.outer, [17; 2]);
+    assert_eq!(q.actions, Default::default());
+    assert_eq!(q.map, Profile::default().map);
+    assert_eq!(q.force, [0; 2]);
+    assert!(q.uid.is_empty());
 }

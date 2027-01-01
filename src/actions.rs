@@ -1,7 +1,7 @@
 #[cfg(windows)]
 pub use crate::games::match_running;
-#[cfg(all(windows, test))]
-use crate::games::running;
+#[cfg(windows)]
+pub use crate::games::running;
 use crate::{
     bridge::{Profile, DEST, SRC},
     pad::Frame,

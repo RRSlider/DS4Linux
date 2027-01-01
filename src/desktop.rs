@@ -126,12 +126,16 @@ impl Controls {
             }
             #[cfg(not(windows))]
             if d.bt
+                && !self.prefs.monitor
                 && self.prefs.idle_bt > 0
                 && self.last_input.elapsed().as_secs() >= 60 * self.prefs.idle_bt as u64
             {
                 self.bt_stop(d);
             }
-            if self.worker.is_none() && self.resume.as_ref() == Some(&d.identity) {
+            if !self.prefs.monitor
+                && self.worker.is_none()
+                && self.resume.as_ref() == Some(&d.identity)
+            {
                 self.light = None;
                 match Bridge::configured(d, &self.bank) {
                     Ok(w) => {
@@ -290,7 +294,8 @@ impl Controls {
                             .add_enabled(
                                 running
                                     || self.resume.is_some()
-                                    || (self.recording.is_none()
+                                    || (!self.prefs.monitor
+                                        && self.recording.is_none()
                                         && dev.is_some()
                                         && self.bank.conflict().is_none()),
                                 Button::new(
@@ -352,6 +357,12 @@ impl Controls {
     }
     pub(super) fn pages(&mut self, ui: &mut Ui, dev: Option<&Device>, status: &str, rate: f32) {
         let idx = self.current();
+        if self.prefs.monitor {
+            ui.colored_label(
+                crate::blue(),
+                "Monitor only • output locked on every slot. Unlock on Controllers.",
+            );
+        }
         if let Some(msg) = self.bank.conflict() {
             ui.colored_label(Color32::from_rgb(190, 73, 44), msg);
         }
@@ -361,6 +372,11 @@ impl Controls {
         }
         match self.page {
             0 => {
+                ui.horizontal_wrapped(|ui|{
+ if ui.checkbox(&mut self.prefs.monitor,"Monitor only • Steam Input").changed(){if self.prefs.monitor{self.stop_outputs();}else{self.notice="Outputs unlocked. Start when ready.".into();}}
+ if ui.button("Check Steam").clicked(){let apps=crate::actions::running();self.steam_status=if apps.contains("steam")||apps.contains("steam.exe"){"Steam detected. Check the game’s Steam Input setting to avoid duplicate controls."}else{"Steam process not detected."}.into();}
+ ui.label(&self.steam_status);
+ });
                 let Some(d) = dev else {
                     if self.resume.is_some() {
                         ui.label("Waiting for the same controller to resume. Stop cancels.");
@@ -680,7 +696,10 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
                             self.dsu = None
                         }
                     } else if ui
-                        .add_enabled(dev.is_some(), Button::new("Start DSU"))
+                        .add_enabled(
+                            dev.is_some() && !self.prefs.monitor,
+                            Button::new("Start DSU"),
+                        )
                         .clicked()
                     {
                         match crate::dsu::Stream::open(
@@ -736,7 +755,9 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
                     "Ctrl+Shift+Esc stops all outputs while DS4Linux has focus."
                 });
                 ui.label("Start and Stop below control slot 1. Additional slots use a snapshot of the chosen profile.");
-                self.more.panel(ui, &self.bank, &mut self.notice);
+                ui.add_enabled_ui(!self.prefs.monitor, |ui| {
+                    self.more.panel(ui, &self.bank, &mut self.notice)
+                });
                 if ui.button("Configure output").clicked() {
                     self.page = 1;
                     self.tab = 1
@@ -773,7 +794,7 @@ ui.label("Alt+1 through Alt+7 switches pages. See Output Slots for the stop shor
                             .suffix(" min"),
                     );
                     ui.label("0 disables");
-                    if let Some(d) = dev.filter(|d| d.bt) {
+                    if let Some(d) = dev.filter(|d| d.bt && !self.prefs.monitor) {
                         if ui.button("Disconnect Bluetooth").clicked() {
                             self.bt_stop(d)
                         }
