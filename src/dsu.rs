@@ -393,3 +393,42 @@ fn coordinate_modes() {
         }
     }
 }
+
+#[cfg(all(test, not(windows)))]
+#[test]
+#[ignore]
+fn mixed_motion_stream() -> io::Result<()> {
+    let d = Device::open()?;
+    if Device::matching(|id| id != d.identity).is_err() {
+        println!("Requires two controllers");
+        return Ok(());
+    }
+    let _stream = Stream::open(&d, 26761, true, false)?;
+    let client = UdpSocket::bind("127.0.0.1:0")?;
+    client.set_read_timeout(Some(Duration::from_secs(1)))?;
+    let mut q = header(0x100002, 28, false);
+    q[..4].copy_from_slice(b"DSUC");
+    seal(&mut q);
+    client.send_to(&q, "127.0.0.1:26761")?;
+    let mut count = [0; 2];
+    let mut last = [0; 2];
+    for _ in 0..500 {
+        let mut b = [0; 101];
+        assert_eq!(client.recv(&mut b)?, 100);
+        let orig = b;
+        seal(&mut b[..100]);
+        assert_eq!(orig, b);
+        let i = b[20] as usize;
+        if i >= 2 {
+            continue;
+        }
+        assert_eq!(b[29], 1 + i as u8);
+        let n = u32::from_le_bytes(b[32..36].try_into().unwrap());
+        assert!(n > last[i]);
+        last[i] = n;
+        count[i] += 1;
+    }
+    println!("motion packets {count:?}");
+    assert!(count.iter().all(|n| *n > 0));
+    Ok(())
+}

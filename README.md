@@ -1,4 +1,4 @@
-# DS4Linux 4.0.1
+# DS4Linux 4.0.2
 
 **Windows x64 preview** — see [Windows setup and limitations](WINDOWS.md). The rest of this guide covers Linux.
 
@@ -11,6 +11,10 @@ A Rust controller monitor and remapper for Linux. The primary test device is a w
 Download the [latest release](https://github.com/RRSlider/DS4Linux/releases/latest). The x86-64 binaries require glibc 2.39 or later, a graphical session and OpenGL. For Debian-based distributions open the .deb in your package manager. Alternatively extract the tarball and run `./ds4linux` from its folder. Older systems can try building from source. Check downloaded files with `sha256sum -c SHA256SUMS --ignore-missing` alongside the checksum file.
 
 Run as your desktop user. Device permissions depend on the distribution. The packages do not change permissions, start a service or enable login launch. Monitoring needs controller hidraw read access. Virtual devices require writable /dev/uinput and access to the gamepad event device. Check the Log if Start fails.
+
+## DualSense on Linux in 4.0.2
+
+Light bar control now supports Linux multicolor indicators as well as individual RGB channels. Wired DS4 and DualSense tests cover independent outputs and simultaneous DSU streaming. See Results.md for the hardware checks.
 
 ## Game compatibility in 4.0.1
 

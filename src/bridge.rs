@@ -1119,17 +1119,7 @@ impl Light {
                 "Light control is available on DualShock 4 and DualSense",
             ));
         }
-        let mut original = [0; 3];
-        for (i, c) in ["red", "green", "blue"].iter().enumerate() {
-            let e = fs::read_dir(d.sys.join("leds"))?
-                .flatten()
-                .find(|p| p.file_name().to_string_lossy().ends_with(&format!(":{c}")))
-                .ok_or(io::Error::other("Missing RGB node"))?;
-            original[i] = fs::read_to_string(e.path().join("brightness"))?
-                .trim()
-                .parse()
-                .map_err(io::Error::other)?;
-        }
+        let original = light_state(&d.sys.join("leds"))?;
         Ok(Self {
             dual: matches!(d.pid, 0xce6 | 0xdf2),
             bt: d.bt,
@@ -1596,4 +1586,132 @@ fn feedback_roundtrip() -> io::Result<()> {
         }
     }
     worker.end()
+}
+
+#[cfg(not(windows))]
+fn light_state(dir: &Path) -> io::Result<[u8; 3]> {
+    let invalid = || io::Error::other("Invalid RGB brightness");
+    let read = |p: &Path| {
+        fs::read_to_string(p)?
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| invalid())
+    };
+    let mut rgb = [None; 3];
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.join("multi_index").exists() {
+            let order = fs::read_to_string(path.join("multi_index"))?;
+            let intensity = fs::read_to_string(path.join("multi_intensity"))?;
+            let level = read(&path.join("brightness"))? as u16;
+            let max = read(&path.join("max_brightness"))? as u16;
+            if max == 0 || level > max {
+                return Err(invalid());
+            }
+            let mut channels = [None; 3];
+            for (name, value) in order.split_whitespace().zip(intensity.split_whitespace()) {
+                if let Some(i) = ["red", "green", "blue"].iter().position(|v| *v == name) {
+                    let n = value.parse::<u8>().map_err(|_| invalid())?;
+                    channels[i] = Some((n as u16 * level / max) as u8);
+                }
+            }
+            if let [Some(r), Some(g), Some(b)] = channels {
+                return Ok([r, g, b]);
+            }
+        } else if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+            for (i, tag) in [":red", ":green", ":blue"].iter().enumerate() {
+                if name.ends_with(tag) {
+                    rgb[i] = Some(read(&path.join("brightness"))?);
+                }
+            }
+        }
+    }
+    if let [Some(r), Some(g), Some(b)] = rgb {
+        Ok([r, g, b])
+    } else {
+        Err(io::Error::other("Missing RGB light bar"))
+    }
+}
+#[cfg(all(test, not(windows)))]
+#[test]
+fn multicolor_restore() -> io::Result<()> {
+    let dir = std::env::temp_dir().join(format!("ds4linux-led-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let path = dir.join("indicator");
+    fs::create_dir(&path)?;
+    for (name, text) in [
+        ("multi_index", "blue red green"),
+        ("multi_intensity", "255 128 0"),
+        ("brightness", "128"),
+        ("max_brightness", "255"),
+    ] {
+        fs::write(path.join(name), text)?;
+    }
+    assert_eq!(light_state(&dir)?, [64, 0, 128]);
+    fs::write(path.join("multi_intensity"), "255 128")?;
+    assert!(light_state(&dir).is_err());
+    fs::remove_dir_all(&dir)
+}
+#[cfg(all(test, not(windows)))]
+#[test]
+#[ignore]
+fn mixed_usb_pair() -> io::Result<()> {
+    let first = pad::Device::open()?;
+    let second = pad::Device::matching(|id| id != first.identity)?;
+    let (a, b) = if first.pid == 0xce6 {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    if a.bt || b.bt || !matches!(a.pid, 0x05c4 | 0x09cc) || b.pid != 0xce6 {
+        println!("Needs DS4 and DualSense on USB");
+        return Ok(());
+    }
+    let mut left = Bridge::slot(&a, Profile::default(), 0)?;
+    let mut right = Bridge::slot(
+        &b,
+        Profile {
+            output_mode: 1,
+            ..Default::default()
+        },
+        1,
+    )?;
+    println!("slots DS4 {:?}, DualSense {:?}", a.power(), b.power());
+    for d in [&a, &b] {
+        let mut led = Light::open(d)?;
+        println!("PID {:04x} original {:?}", d.pid, led.original);
+        led.set([0, 40, 48])?;
+        thread::sleep(Duration::from_millis(350));
+        led.set(led.original)?;
+    }
+    let status = || -> io::Result<[u8; 2]> {
+        let mut input = pad::Device::select(Some(&b.identity))?;
+        for _ in 0..60 {
+            if let Some(frame) = input.next()? {
+                assert!(!frame.basic);
+                return Ok([input.usb[42], input.usb[43]]);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        Err(io::Error::other("no trigger report"))
+    };
+    let before = status()?;
+    let effect = crate::hardware::Resistance::set(&b, [20, 20], [90, 90])?;
+    thread::sleep(Duration::from_millis(400));
+    let during = status()?;
+    drop(effect);
+    thread::sleep(Duration::from_millis(300));
+    let after = status()?;
+    println!("trigger bytes {before:?} -> {during:?} -> {after:?}");
+    for worker in [&left, &right] {
+        let m = worker.stats.lock().unwrap();
+        println!("reports {} readback {:?}", m.n, m.readback);
+        assert!(m.n > 200);
+        assert!(matches!(m.readback, Some(Ok(_))));
+    }
+    left.end()?;
+    let n = right.stats.lock().unwrap().n;
+    thread::sleep(Duration::from_millis(500));
+    assert!(right.stats.lock().unwrap().n > n + 60);
+    right.end()
 }

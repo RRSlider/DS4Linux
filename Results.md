@@ -1,3 +1,21 @@
+# DS4Linux 4.0.2 controller verification
+
+## Hardware findings
+
+Both wired controllers reported full batteries and delivered 1,251 USB reports each in a five-second sample. At rest, the DualSense stick ranges were 127–128, 125–126, 128 and 128. The DS4 V2 ranges were 120–125, 120–121, 123–124 and 123–124. Both sets of triggers read zero. The centered value is about 128. Small offsets can be covered by the existing dead zone. This resting sample cannot establish full travel or diagnose wear.
+
+## Compatibility fix
+
+Linux exposed the DualSense light bar through one multicolor indicator. The older path required separate red, green and blue entries. The new path reads the channel order, intensity and brightness and restores the resulting color on exit. Separate RGB nodes remain supported on the DS4. Both accepted the test color and restore commands. The DualSense also completed the profile light cycle with no reported write error. No optical measurement was made.
+
+## Two-controller checks
+
+- The DS4 drove a virtual Xbox pad in slot one. The DualSense drove a virtual PS4 pad in slot two. Both virtual states matched their neutral output in independent evdev readback. The DualSense kept reporting after stopping slot one.
+- A local DSU client received 250 packets per slot. The 500 checksums, slot identifiers and monotonic per-slot sequence checks passed.
+- DualSense status bytes moved from [9, 9] to [3, 3] with both adaptive triggers enabled and returned to [9, 9]. Isolated left and right tests produced [9, 3] and [3, 9], each followed by [9, 9]. A 180 ms low-intensity rumble command completed.
+- The Linux test suite passed 85 ordinary and 18 opt-in checks. System SDL2 and an older runtime exercised virtual Xbox and PS4 layouts.
+
+These tests cover wired input, output commands and driver feedback. They do not verify subjective resistance, vibration strength, advanced audio haptics, deliberate touch gestures, physical button travel, two-player gameplay or Bluetooth behavior.
 # DS4Linux 4.0.1 game and stability checks
 
 ## What changed
