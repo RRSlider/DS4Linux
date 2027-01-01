@@ -309,23 +309,29 @@ fn live_stream_and_native() -> io::Result<()> {
             ..Default::default()
         },
     )?;
-    let stream = Stream::start(&d)?;
-    let client = UdpSocket::bind("127.0.0.1:0")?;
-    client.set_read_timeout(Some(Duration::from_secs(2)))?;
-    let mut q = header(0x100002, 28, false);
-    q[..4].copy_from_slice(b"DSUC");
-    seal(&mut q);
-    client.send_to(&q, "127.0.0.1:26760")?;
-    for _ in 0..50 {
-        let mut b = [0; 101];
-        assert_eq!(client.recv(&mut b)?, 100);
-        assert_eq!(&b[..4], b"DSUS");
-        let orig = b;
-        seal(&mut b[..100]);
-        assert_eq!(b, orig);
+    for windows in [false, true] {
+        let stream = if windows {
+            Stream::open(&d, 26760, false, true)?
+        } else {
+            Stream::start(&d)?
+        };
+        let client = UdpSocket::bind("127.0.0.1:0")?;
+        client.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut q = header(0x100002, 28, false);
+        q[..4].copy_from_slice(b"DSUC");
+        seal(&mut q);
+        client.send_to(&q, "127.0.0.1:26760")?;
+        for _ in 0..50 {
+            let mut b = [0; 101];
+            assert_eq!(client.recv(&mut b)?, 100);
+            assert_eq!(&b[..4], b"DSUS");
+            let orig = b;
+            seal(&mut b[..100]);
+            assert_eq!(b, orig);
+        }
+        assert!(!bridge.finished());
+        drop(stream);
     }
-    assert!(!bridge.finished());
-    drop(stream);
     bridge.end()
 }
 #[test]

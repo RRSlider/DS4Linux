@@ -1,7 +1,7 @@
 use crate::pad::Frame;
 use eframe::egui::*;
 use std::collections::VecDeque;
-type Snapshot = Result<([i32; 19], [i32; 19]), String>;
+pub type Snapshot = Result<([i32; 19], [i32; 19]), String>;
 #[derive(Default, Clone)]
 pub struct Live {
     pub waiting: Option<u64>,
@@ -145,15 +145,20 @@ ui.label(&self.message);});
                 match res {
                     Ok((actual, sent)) => {
                         let diff = actual.iter().zip(sent).filter(|(x, y)| **x != *y).count();
+                        let source = if cfg!(windows) {
+                            "XInput (Guide excluded)"
+                        } else {
+                            "Kernel evdev"
+                        };
                         ui.monospace(format!(
-                            "Kernel evdev • 10 Hz   axes {:?}   triggers {:?}   {diff} differences",
+                            "{source} • 10 Hz   axes {:?}   triggers {:?}   {diff} differences",
                             &actual[11..15],
                             &actual[15..17]
                         ));
                         ui.small("Compared with the same output sample in device units. Game processing may differ.");
                     }
                     Err(e) => {
-                        ui.label(format!("Kernel readback unavailable • {e}"));
+                        ui.label(format!("Output readback unavailable • {e}"));
                     }
                 }
             }

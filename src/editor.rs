@@ -48,7 +48,9 @@ impl Preferences {
             .unwrap_or_default()
     }
     fn store(&self) -> io::Result<()> {
-        let path = Self::path()?;
+        self.store_to(Self::path()?)
+    }
+    fn store_to(&self, path: PathBuf) -> io::Result<()> {
         fs::create_dir_all(path.parent().unwrap())?;
         let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
         let mut f = fs::File::create_new(&tmp)?;
@@ -670,8 +672,10 @@ impl Backup {
             .read_to_end(&mut data)?;
         Self::decode(&data)
     }
-    fn restore(mut self, old: &Bank, prefs: &Preferences) -> io::Result<Self> {
-        let path = Bank::path()?;
+    fn restore(self, old: &Bank, prefs: &Preferences) -> io::Result<Self> {
+        self.restore_to(old, prefs, Bank::path()?)
+    }
+    fn restore_to(mut self, old: &Bank, prefs: &Preferences, path: PathBuf) -> io::Result<Self> {
         let recovery = path.with_extension(format!(
             "before-{}.json",
             std::time::SystemTime::now()
@@ -687,7 +691,10 @@ impl Backup {
             self.settings.links.clone_from(&prefs.links);
         }
         self.bank.save(&path)?;
-        if let Err(e) = self.settings.store() {
+        if let Err(e) = self
+            .settings
+            .store_to(path.with_file_name("interface.json"))
+        {
             old.save(&path)?;
             return Err(e);
         }
@@ -784,4 +791,46 @@ fn sharing_discards_actions() {
     assert_eq!(q.map, Profile::default().map);
     assert_eq!(q.force, [0; 2]);
     assert!(q.uid.is_empty());
+}
+
+#[test]
+fn restore_recovery_and_rollback() -> io::Result<()> {
+    let root = std::env::temp_dir().join(format!("ds4-restore-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let old = Bank {
+        list: vec![Profile::desktop()],
+        index: 0,
+    };
+    let new = Bank {
+        list: vec![Profile::default()],
+        index: 0,
+    };
+    let mut prefs = Preferences {
+        monitor: true,
+        ..Default::default()
+    };
+    prefs.links.insert("test".into(), "local".into());
+    for fail in [true, false] {
+        let dir = root.join(fail.to_string());
+        let dest = dir.join("profiles.json");
+        old.save(&dest)?;
+        if fail {
+            fs::create_dir(dir.join("interface.json"))?;
+        }
+        let result = Backup::decode(&Backup::encode(&new, &Preferences::default(), false)?)?
+            .restore_to(&old, &prefs, dest.clone());
+        assert_eq!(result.is_err(), fail);
+        assert!(Bank::load(&dest)? == if fail { old.clone() } else { new.clone() });
+        if !fail {
+            let p = result?.settings;
+            assert!(p.monitor);
+            assert_eq!(prefs.links, p.links);
+        }
+        let backup = fs::read_dir(&dir)?
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().contains("before-"))
+            .unwrap();
+        assert!(Backup::read(&backup.path())?.bank == old);
+    }
+    fs::remove_dir_all(root)
 }

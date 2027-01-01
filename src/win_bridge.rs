@@ -41,7 +41,11 @@ fn xbox(v: [i32; 19]) -> XGamepad {
 
 use vigem_client::{DS4Report, DualShock4Wired, XRequestNotification};
 enum Target {
-    Xbox(std::pin::Pin<Box<XRequestNotification>>, XTarget),
+    Xbox(
+        std::pin::Pin<Box<XRequestNotification>>,
+        XTarget,
+        Option<u32>,
+    ),
     Sony(DualShock4Wired<Client>),
 }
 fn report(v: [i32; 19]) -> DS4Report {
@@ -60,7 +64,7 @@ fn report(v: [i32; 19]) -> DS4Report {
 impl Target {
     fn send(&mut self, v: [i32; 19], ex: Option<[u8; 63]>) -> io::Result<()> {
         match self {
-            Self::Xbox(_, x) => x.update(&xbox(v)),
+            Self::Xbox(_, x, _) => x.update(&xbox(v)),
             Self::Sony(x) => {
                 if let Some(bytes) = ex {
                     x.update_ex(&bytes)
@@ -72,7 +76,7 @@ impl Target {
         .map_err(io::Error::other)
     }
     fn feedback(&mut self) -> io::Result<Option<[u8; 2]>> {
-        if let Self::Xbox(q, _) = self {
+        if let Self::Xbox(q, _, _) = self {
             if let Some(n) = q.as_mut().poll(false).map_err(io::Error::other)? {
                 q.as_mut().request();
                 return Ok(Some(
@@ -92,7 +96,8 @@ fn target(mode: usize) -> io::Result<Option<Target>> {
             x.wait_ready().map_err(io::Error::other)?;
             let mut q = Box::pin(x.request_notification().map_err(io::Error::other)?);
             q.as_mut().request();
-            Ok(Some(Target::Xbox(q, x)))
+            let index = x.get_user_index().ok().filter(|i| *i < 4);
+            Ok(Some(Target::Xbox(q, x, index)))
         }
         1 | 4 => {
             let mut x = DualShock4Wired::new(
@@ -259,6 +264,8 @@ impl Bridge {
                 let mut lights = crate::lighting::Driver::default();
                 let mut last = Instant::now();
                 let epoch = last;
+                let mut sampled = last;
+                let mut readback = None;
                 let mut count = 0u8;
                 let mut until = None;
                 let mut game = crate::sony::Feedback::default();
@@ -274,6 +281,7 @@ impl Bridge {
                         }
                         if next.output_mode != p.output_mode {
                             gamepad = target(next.output_mode)?;
+                            readback = None;
                         }
                         if guard.1 {
                             motors(&d, [0; 2])?;
@@ -364,10 +372,17 @@ impl Bridge {
                             until = None;
                         }
                     }
+                    if now.duration_since(sampled) >= Duration::from_millis(100) {
+                        sampled = now;
+                        if let Some(Target::Xbox(_, _, index)) = &gamepad {
+                            readback = Some(xinput_sample(*index, out));
+                        }
+                    }
                     lights.tick(&d, &p, f, (now, gap), slot, engine.led);
                     if let Ok(mut m) = meter.try_lock() {
                         m.add(gap.as_micros() as u64);
                         m.mapped = out;
+                        m.readback.clone_from(&readback);
                         m.gyro = Some(p.actions.gyro ^ engine.gyro_override);
                         m.color = lights.last();
                         m.error = lights.error.clone();
@@ -410,4 +425,58 @@ fn sony_virtual_report() {
     v[18] = -1;
     let r = report(v);
     assert_eq!((r.buttons, r.special, r.trigger_r), (0x821, 1, 200));
+}
+
+use windows_sys::Win32::UI::Input::XboxController::{XInputGetState, XINPUT_GAMEPAD, XINPUT_STATE};
+fn xinput_sample(index: Option<u32>, mut sent: [i32; 19]) -> crate::scope::Snapshot {
+    let i = index.ok_or_else(|| "No XInput slot reported by driver".to_string())?;
+    let mut s = XINPUT_STATE::default();
+    // XInput fills the caller-owned state synchronously for a validated 0–3 slot.
+    let status = unsafe { XInputGetState(i, &mut s) };
+    if status != 0 {
+        return Err(format!("XInput slot {} • error {status}", i + 1));
+    }
+    sent[8] = 0;
+    Ok((decode_xinput(s.Gamepad), sent))
+}
+fn decode_xinput(g: XINPUT_GAMEPAD) -> [i32; 19] {
+    let mut v = [0; 19];
+    let pressed = |mask: u16| i32::from(g.wButtons & mask != 0);
+    for (i, mask) in [4096, 8192, 16384, 32768, 256, 512, 32, 16, 0, 64, 128]
+        .into_iter()
+        .enumerate()
+    {
+        v[i] = pressed(mask);
+    }
+    v[11..].copy_from_slice(&[
+        g.sThumbLX as i32,
+        -(g.sThumbLY as i32),
+        g.sThumbRX as i32,
+        -(g.sThumbRY as i32),
+        g.bLeftTrigger as i32,
+        g.bRightTrigger as i32,
+        pressed(8) - pressed(4),
+        pressed(2) - pressed(1),
+    ]);
+    v
+}
+#[test]
+fn readback_layout() {
+    let mut expected = [1; 19];
+    expected[8] = 0;
+    expected[11..].copy_from_slice(&[-120, 345, 987, -32767, 60, 255, -1, 1]);
+    let x = xbox(expected);
+    assert_eq!(
+        decode_xinput(XINPUT_GAMEPAD {
+            wButtons: x.buttons.raw,
+            bLeftTrigger: x.left_trigger,
+            bRightTrigger: x.right_trigger,
+            sThumbLX: x.thumb_lx,
+            sThumbLY: x.thumb_ly,
+            sThumbRX: x.thumb_rx,
+            sThumbRY: x.thumb_ry
+        }),
+        expected
+    );
+    assert!(xinput_sample(None, expected).is_err());
 }

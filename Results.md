@@ -1,3 +1,30 @@
+# DS4Linux 4.0.0 verification
+
+Milestones are ordered source commits. The release bundles all six changesets. Ordinary tests overlap across platforms and versions. Windows-target tests ran through Wine on Linux.
+
+| Version | Linux | Windows x64 | Focus |
+| --- | ---: | ---: | --- |
+| 3.0.2 | 73 | 69 | XML macro transitions, flash color and gyro state |
+| 3.1 | 75 | 71 | Touch inertia across report intervals and both DSU axis conventions |
+| 3.2 | 77 | 73 | Extended PS4 report round trip and window title matching |
+| 3.3 | 78 | 74 | Backup privacy, bounds checking and trace timestamps |
+| 3.4 | 79 | 75 | Tuning exchange without imported actions |
+| 4.0 | 81 | 78 | Restore rollback, title conflicts and Windows XInput decoding |
+
+Clippy passed on both targets with warnings denied. The 4.0 Linux suite also passed 15 opt-in checks. The same physical controller passed four opt-in checks through Wine. Linux SDL2 checks repeated with a second runtime. The light test checks outgoing reports and errors. Wine retried short HID writes using the output-report fallback.
+
+| Device or path | Evidence | Remaining checks |
+| --- | --- | --- |
+| Wired Sony DS4 V2 | USB monitoring on Linux and through Wine, local DSU packets in both orientations, simulated reconnect, light commands | Deliberate rotations in a motion client, manual calibration, actual cable loss, optical color and motor response |
+| Virtual Linux Xbox and evdev PS4 | Independent event-device readback and SDL2 client transitions | Game-specific input, feedback and Steam Input interaction |
+| Extended Linux USB DS4 | Packet tests | Kernel device creation restricted on test host |
+| Windows virtual Xbox and PS4 | Cross-build, packet tests, XInput decoding and extended report layout | Native Windows driver, feedback, HidHide, game and player ordering |
+| Bluetooth and DS4 V1 | Parser tests for wireless DS4 data | Physical wireless reconnect, radio interference and device version differences |
+| DualSense and Edge | Synthetic reports and command construction | Hardware output, trigger reset, extra controls and haptics |
+| Switch controllers and multiple physical players | Parser and slot logic, simultaneous Linux virtual outputs | Physical pairing and independent gameplay |
+
+No competitive performance or latency claims follow from these checks. The editor and monitor use arrival times, and virtual device samples can lag a submitted state. Use one active remapper per game.
+
 # DS4Linux 3.0.1 verification
 
 The milestones are source commits in order. The release bundles them in one Linux build and a Windows x64 preview. Ordinary tests include shared tests on both targets. Windows tests ran in an isolated Wine environment on Linux.

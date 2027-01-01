@@ -256,9 +256,16 @@ impl Bank {
                 .map(str::trim)
                 .filter(|x| !x.is_empty())
             {
+                let mut rule = g.to_lowercase();
+                if let Some(part) = rule.strip_prefix("title:") {
+                    if part.trim().is_empty() {
+                        return Some("Enter a window title after title:".into());
+                    }
+                    rule = format!("title:{}", part.trim());
+                }
                 if (1..=4)
                     .filter(|i| p.actions.player == 0 || *i == p.actions.player)
-                    .any(|i| !games.insert((i, g.to_lowercase())))
+                    .any(|i| !games.insert((i, rule.clone())))
                 {
                     return Some(format!(
                         "Duplicate game rule for {g}. Remove one under Auto Profiles."
@@ -1474,4 +1481,19 @@ fn player_rules() {
     assert_eq!(b.rules_for(1).list[1].actions.game, "same.exe");
     b.list[0].actions.player = 0;
     assert!(b.conflict().is_some());
+}
+
+#[test]
+fn title_conflicts() {
+    let mut bank = Bank {
+        list: vec![Profile::default(); 2],
+        index: 0,
+    };
+    bank.list[0].actions.game = "Title: ".into();
+    assert!(bank.conflict().is_some());
+    bank.list[0].actions.game = "Title: game".into();
+    bank.list[1].actions.game = "title:GAME".into();
+    assert!(bank.conflict().is_some());
+    bank.list[1].actions.game = "title:other".into();
+    assert!(bank.conflict().is_none());
 }

@@ -1,4 +1,4 @@
-# DS4Linux 3.0.1
+# DS4Linux 4.0.0
 
 **Windows x64 preview** — see [Windows setup and limitations](WINDOWS.md). The rest of this guide covers Linux.
 
@@ -12,7 +12,18 @@ Download the [latest release](https://github.com/RRSlider/DS4Linux/releases/late
 
 Run as your desktop user. Device permissions depend on the distribution. The packages do not change permissions, start a service or enable login launch. Monitoring needs controller hidraw read access. Virtual devices require writable /dev/uinput and access to the gamepad event device. Check the Log if Start fails.
 
-## New in 3.0
+## What changed in 4.0
+
+- **Steam Input**. On Controllers, select **Monitor only** to stop all DS4Linux outputs and block new mappings, DSU, manual effects and idle Bluetooth disconnect. This preference persists across launches and survives backup imports. PadScope stays available. Check Steam looks for the process when clicked. It cannot tell which games have Steam Input enabled. Choose one mapper per game.
+- **Share tuning**. In Profiles → Import / export, use Share tuning to write a new JSON file. Use Import tuning only to copy stick and trigger shaping into a Native draft. It resets bindings, macros, effects, calibration, names and game rules. Select a mapped output before using those settings in a game. Full imports can include keyboard and mouse actions.
+- **Guided calibration**. Under Controls, start a fresh capture, put the controller down and inspect the resting offsets before applying them. Save all to keep the draft. Basic reports support stick centers only. For device-specific values use Controllers → Calibration.
+- **PadScope**. Load a CSV to overlay raw and predicted values against elapsed time from the first sample. Choose By sample order for different capture rates. Arrival times can be batched. Local preview, virtual device readback and what a game consumes are distinct measurements.
+- **Auto Profiles**. Use a rule such as `title:practice` to match a case-insensitive substring of the active window title. Titles require a recognized focused window on Windows, X11 or the optional KWin helper. Titles may contain sensitive text and are processed locally. The first matching rule wins. The primary controller can switch temporarily to a uniquely named profile for 1–600 seconds. A new automatic or manual switch cancels the return timer.
+- **Output Slots**. Choose DS4Windows motion axes before starting DSU if the client expects those signs. The original orientation remains the default. Idle secondary slots can be swapped for this session. Start controllers in the desired order. Games can assign their own player numbers.
+- **Backups**. Settings → Portable backup and restore writes all profiles and preferences to a new file up to 32 MB. Optional device data includes controller identifiers. Backups may contain game paths and macros. Restore only trusted files. With all outputs stopped and edits saved, inspect the file and confirm replacement. A recovery copy named profiles.before-*.json is written beside the profiles file. Omitted device links and calibration stay local. OS startup, drivers and saved traces are separate.
+- **Input fixes**. Adjusted touch inertia and Hip trigger timing, added swipe continuation and conflict hints, and synchronized gyro status with the worker. Low-battery effects can follow the current light color. The XML importer skips macro transitions it cannot reproduce faithfully.
+
+## Features introduced in 3.0
 
 Start with output stopped. The Linux and Windows builds share the editor and the JSON format. Before starting on another OS, check the output mode, game rules, device links and all keyboard or mouse mappings. The PlayStation preset uses Linux evdev or Windows basic virtual PS4. Native bypasses mapping. The Desktop preset is a driver-free starting point on Windows.
 
@@ -34,7 +45,7 @@ Where a system tray is available, choose **Stop all outputs** from the DS4Linux 
 1. Connect a controller. **Controllers** shows the primary pad, transport, battery, driver readings and input history. Choose a fallback profile here. Monitoring alone sends no game controls.
 2. Open **Profiles → Controls**. Select a button in the diagram to remap it. The table below includes the same mappings. Stick clicks are the two moving stick circles. Local preview displays predicted virtual axes and held keys. Very short actions may pass between redraws.
 3. Create, duplicate or rename profiles. **Save all** writes the entire profile bank and fallback selection. **Revert all** discards unsaved edits. Closing with unsaved edits offers save, discard or cancel. Deletion requires confirmation. Duplicates start without automatic game rules.
-4. **Import / export** accepts a full file path, for example /tmp/my-game.json. Export saves the current profile to a new file. Import accepts a single DS4Linux profile bank under 1 MB and clears game rules. Review imported bindings before starting. DS4Windows XML import supports common pad mappings, RGB, rumble, output mode and basic stick zones, rotation, fuzz, trigger maximums and selected battery lighting options. The report lists imported values and skipped paths. Imports that set DS4Win lighting or battery mode enable automatic lighting when started. Program launches are ignored. Review mappings before enabling output.
+4. **Import / export** accepts a full file path, for example /tmp/my-game.json. Export saves the current profile to a new file. Import accepts a single DS4Linux profile bank up to 4 MB and clears game rules. Review imported bindings before starting. DS4Windows XML import accepts files up to 1 MB and supports common pad mappings, RGB, rumble, output mode and basic stick zones, rotation, fuzz, trigger maximums and selected battery lighting options. The report lists imported values and skipped paths. Imports that set DS4Win lighting or battery mode enable automatic lighting when started. Program launches are ignored. Review mappings before enabling output.
 5. Click **Start** for primary virtual output. Use **Stop** before editing. The application creates an Xbox 360 compatible Linux controller. Select it in the game. If another system such as Steam Input is also remapping your pad, choose one input path. Exclusive mode grabs the physical gamepad event node only. Raw HID, native touchpad and other desktop interfaces may still see input.
 
 ![Controller readings](Controllers.png)
