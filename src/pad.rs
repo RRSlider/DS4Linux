@@ -137,7 +137,7 @@ pub fn model(pid: u16) -> Option<&'static str> {
 }
 fn wireless(pid: u16, b: &[u8]) -> Option<Frame> {
     match (b.first(), b.len()) {
-        (Some(1), 10) | (Some(0x11 | 0x31), 78) => parse_for(pid, b),
+        (Some(1), 10 | 64) | (Some(0x11 | 0x31), 78) => parse_for(pid, b),
         _ => None,
     }
 }

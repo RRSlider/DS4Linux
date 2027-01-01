@@ -359,3 +359,17 @@ fn supported_xml_actions() {
     }
     assert_eq!(DEST[virtual_key("123").unwrap()], "Key F12");
 }
+#[test]
+fn migration_integration() {
+    let path = std::env::temp_dir().join(format!("ds4-keys-{}.xml", std::process::id()));
+    use std::io::Write;
+    std::fs::File::create_new(&path).unwrap().write_all(br#"<DS4Windows><R2MaxOutput>75</R2MaxOutput><GyroMouseToggle>True</GyroMouseToggle><Control><Key><Square>123</Square></Key><Macro><Cross>17/65/400/65/17</Cross><Circle>999999</Circle></Macro></Control></DS4Windows>"#).unwrap();
+    let report = crate::validate(&path).unwrap();
+    let (p, _) = load(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(p.tuning.precise[1].trigger_limit, 75);
+    assert!(p.actions.motion.toggle);
+    assert_eq!(p.map[0], 81);
+    assert_eq!(p.actions.sequences.len(), 1);
+    assert!(report.contains("Macro/Circle"));
+}

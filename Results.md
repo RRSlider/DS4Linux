@@ -1,3 +1,29 @@
+# DS4Linux 3.0.0 verification
+
+The milestones are source commits in order. The release bundles them in one Linux build and a Windows x64 preview. Ordinary tests include shared tests on both targets. Windows tests ran in an isolated Wine environment on Linux.
+
+| Version | Linux | Windows target | Main checks |
+| --- | ---: | ---: | --- |
+| 2.0.1 | 58 | — | Exclusive trigger threshold, chord release, slow pointer motion, native click masking |
+| 2.1 | 58 | 53 | Windows port, executable selection and key codes |
+| 2.2 | 59 | 56 | Virtual PS4 packets and motor cutoff with repeated reports |
+| 2.3 | 60 | 57 | Keyboard chords, release order and long waits in recordings |
+| 2.4 | 62 | 59 | Per-player game rules, virtual keys and balanced macros |
+| 2.5 | 64 | 61 | Independent stick axes, trigger caps, absolute touch and gyro chords |
+| 2.6 | 65 | 62 | Bounded CSV export, round trip, invalid input, existing file protection |
+| 2.7 | 67 | 64 | Corrupt and truncated Bluetooth packets, recovery and DualSense reset |
+| 3.0 | 69 | 65 | Keyboard modifier ordering and XML migration integration |
+
+Both targets passed Clippy with warnings denied. The wired DS4 V2 run on Linux passed 15 extra checks, including virtual layouts, SDL2, evdev, peripheral creation, local DSU, simulated reconnect, KDE callback and controller I/O. The virtual pen registered. Desktop cursor placement still depends on the compositor. System SDL2 and a second SDL2 runtime both passed Xbox and PS4 movement, button and neutral checks in the test client. The controller was idle. No commercial game was launched. The Linux build replayed 30,001 captured USB reports.
+
+Windows passed four extra checks through Wine with the same physical pad. DSU loopback, simulated reconnect, sampling and light commands passed. Short light writes used the output-report fallback. No optical measurements were made.
+
+The default DS4Windows XML test fixture with comments produced 38 imported values and 181 distinct skipped paths. The older release imported 26. These counts include defaults and do not measure feature parity. Test imports before enabling output.
+
+Native Windows, ViGEmBus, HidHide, actual game feedback, foreground keyboard delivery, multiple physical controllers, Bluetooth radios, DualSense hardware, extended Linux UHID and end-to-end latency remain unverified. Device support varies by operating system. See README.md and WINDOWS.md for limits.
+
+---
+
 # DS4Linux 2.0.0 verification
 
 | Milestone | Ordinary tests | Scope |

@@ -20,6 +20,15 @@ pub fn events(old: u64, new: u64, xy: [i32; 2]) -> [Vec<InputEvent>; 2] {
             batches[(i < 5) as usize].push(InputEvent::new(1, code, ((new >> i) & 1) as i32))
         }
     }
+    // Finish the previous chord before starting the next one.
+    batches[0].sort_by_key(
+        |e| match (e.value() != 0, matches!(e.code(), 29 | 42 | 56)) {
+            (false, false) => 0,
+            (false, true) => 1,
+            (true, true) => 2,
+            (true, false) => 3,
+        },
+    );
     for (i, v) in xy.into_iter().enumerate() {
         if v != 0 {
             batches[1].push(InputEvent::new(2, i as u16, v))
@@ -188,7 +197,10 @@ fn virtual_peripherals() {
     p.actions.pointer = 1;
     let mut out = Output::default();
     out.configure(&p).unwrap();
+    p.actions.pointer = 5;
+    out.configure(&p).unwrap();
     for (device, key) in [
+        (out.tablet.as_mut().unwrap(), 320),
         (out.keyboard.as_mut().unwrap(), 57),
         (out.mouse.as_mut().unwrap(), 272),
     ] {
@@ -214,4 +226,16 @@ fn alternate_only() {
         p.tuning.alternate[1] = key;
         assert_eq!(Output::needs(&p), expected);
     }
+}
+#[test]
+fn modifier_order() {
+    let keys = (1 << 10) | (1 << 5);
+    let codes = |a, b| {
+        events(a, b, [0; 2])[0]
+            .iter()
+            .map(|x| x.code())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(codes(0, keys), [29, 57]);
+    assert_eq!(codes(keys, 0), [57, 29]);
 }

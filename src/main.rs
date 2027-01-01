@@ -419,12 +419,43 @@ fn replay(path: &str) -> std::io::Result<()> {
     println!("{count} reports. {h:?}");
     Ok(())
 }
+fn validate(path: &std::path::Path) -> std::io::Result<String> {
+    let path = path.canonicalize()?;
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
+    {
+        let (profile, report) = migrate::load(&path)?;
+        if !profile.actions.valid() || !profile.tuning.valid() {
+            return Err(std::io::Error::other("Invalid imported settings"));
+        }
+        return Ok(report);
+    }
+    let bank = bridge::Bank::load(&path)?;
+    if let Some(msg) = bank.conflict() {
+        return Err(std::io::Error::other(msg));
+    }
+    Ok(format!(
+        "{} profiles validated. No output started.",
+        bank.list.len()
+    ))
+}
 fn main() -> eframe::Result {
     if let Some(path) = std::env::args().nth(1).filter(|s| s != "--check-ui") {
         match path.as_str() {
             "--version" => println!("DS4Linux {}", env!("CARGO_PKG_VERSION")),
+            "--check-profile" => {
+                let arg = std::env::args_os().nth(2).unwrap_or_default();
+                match validate(std::path::Path::new(&arg)) {
+                    Ok(report) => println!("{report}"),
+                    Err(e) => {
+                        eprintln!("Profile check failed: {e}");
+                        std::process::exit(2)
+                    }
+                }
+            }
             "--help" => {
-                println!("ds4linux [--version | --check-ui | --benchmark | USB_REPORT_FILE]")
+                println!("ds4linux [--version | --check-profile FILE | --check-ui | --benchmark | USB_REPORT_FILE]")
             }
             "--benchmark" => {
                 let p = bridge::Profile::default();

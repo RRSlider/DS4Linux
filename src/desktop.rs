@@ -718,7 +718,7 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
                     });
                 });
                 ui.label(if cfg!(windows) {
-                    "Ctrl+Shift+F12 stops all outputs while DS4Linux has focus."
+                    "Ctrl+Shift+F12 stops all outputs. Hold the keys until output stops."
                 } else {
                     "Ctrl+Shift+Esc stops all outputs while DS4Linux has focus."
                 });
@@ -733,8 +733,8 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
                 ui.heading("Settings");
                 #[cfg(windows)]
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Windows preview • Sony HID • Xbox output requires ViGEmBus");
-                    if ui.button("Check Xbox driver").clicked() {
+                    ui.label("Windows preview • Xbox and PS4 output require ViGEmBus");
+                    if ui.button("Check virtual driver").clicked() {
                         self.notice = if vigem_client::Client::connect().is_ok() {
                             "ViGEmBus connected".into()
                         } else {

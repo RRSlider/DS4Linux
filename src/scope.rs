@@ -28,7 +28,7 @@ impl Live {
 #[derive(Default)]
 pub struct Scope {
     timestamps: VecDeque<std::time::Instant>,
-    reference: Vec<(Frame, [i32; 19])>,
+    reference: VecDeque<(Frame, [i32; 19])>,
     path: String,
     message: String,
     baseline: Option<[f32; 2]>,
@@ -186,11 +186,11 @@ ui.label(&self.message);});
         let b = r.rect;
         p.rect_filled(b, 6., crate::card_color());
         p.hline(b.x_range(), b.center().y, Stroke::new(1_f32, crate::line()));
-        let current: Vec<_> = self.samples.iter().copied().collect();
+
         for (samples, mapped, saved) in [
             (&self.reference, false, true),
-            (&current, false, false),
-            (&current, true, false),
+            (&self.samples, false, false),
+            (&self.samples, true, false),
         ] {
             if mapped && (a >= 6 || matches!(mode, 2 | 3)) {
                 continue;
@@ -409,7 +409,7 @@ impl Scope {
         self.baseline = Some(std::array::from_fn(|i| {
             rows.iter().map(|(f, _)| f.offset(i)).fold(0., f32::max)
         }));
-        self.reference = rows;
+        self.reference = rows.into();
         Ok(format!(
             "Loaded {} samples over {} ms",
             self.reference.len(),

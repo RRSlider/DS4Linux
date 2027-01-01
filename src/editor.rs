@@ -123,15 +123,12 @@ impl Controls {
                     } else {
                         "Standard pad"
                     },
-                    if cfg!(windows) {
-                        "Native"
-                    } else {
-                        "PlayStation"
-                    },
+                    "PlayStation",
                     "Gyro mouse",
                     "Driving",
                     "Desktop",
                     "Flick Stick",
+                    "Native",
                 ]
                 .iter()
                 .enumerate()
@@ -143,7 +140,8 @@ impl Controls {
                         };
                         match i {
                             0 => p.output_mode = 0,
-                            1 => p.output_mode = if cfg!(windows) { 3 } else { 1 },
+                            1 => p.output_mode = 1,
+                            6 => p.output_mode = 3,
                             2 => {
                                 p.actions.pointer = 1;
                                 p.actions.gyro = true;
