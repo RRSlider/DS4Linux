@@ -27,6 +27,10 @@ impl Live {
 }
 #[derive(Default)]
 pub struct Scope {
+    timestamps: VecDeque<std::time::Instant>,
+    reference: Vec<(Frame, [i32; 19])>,
+    path: String,
+    message: String,
     baseline: Option<[f32; 2]>,
     samples: VecDeque<(Frame, [i32; 19])>,
     rings: [[f32; 32]; 2],
@@ -57,7 +61,9 @@ impl Scope {
         }
         if self.samples.len() >= 1000 {
             self.samples.pop_front();
+            self.timestamps.pop_front();
         }
+        self.timestamps.push_back(std::time::Instant::now());
         self.samples.push_back((f, v));
         for i in 0..2 {
             let x = f.axis[2 * i] as f32 - 127.5;
@@ -89,9 +95,10 @@ impl Scope {
                 self.baseline = Some(self.offsets());
             }
             if ui.button("Clear samples").clicked() {
-                let baseline = self.baseline;
                 *self = Self {
-                    baseline,
+                    baseline: self.baseline,
+                    reference: std::mem::take(&mut self.reference),
+                    path: std::mem::take(&mut self.path),
                     ..Default::default()
                 };
             }
@@ -99,6 +106,15 @@ impl Scope {
                 *self = Self::default()
             }
         });
+        ui.collapsing("Compare sessions • CSV",|ui|{
+ui.label("Raw axes, triggers, gyro and profile preview. Monitor arrival times can be batched. No buttons, device IDs or key mappings.");
+ui.horizontal_wrapped(|ui|{
+ui.add(TextEdit::singleline(&mut self.path).desired_width(340.).hint_text("Absolute path to a .csv file"));
+if ui.add_enabled(!self.samples.is_empty(),Button::new("Save new trace")).clicked(){self.message=self.save_trace().unwrap_or_else(|e|e.to_string());}
+if ui.button("Load reference").clicked(){self.message=self.load_trace().unwrap_or_else(|e|e.to_string());}
+if ui.button("Remove reference").clicked(){self.reference.clear();self.message.clear();}
+});
+ui.label(&self.message);});
         if let Some(base) = self.baseline {
             let now = self.offsets();
             ui.label(format!(
@@ -132,7 +148,7 @@ impl Scope {
             let mut g: Vec<_> = v.gaps.into_iter().collect();
             g.sort_unstable();
             if !g.is_empty() {
-                ui.label(format!("Worker report intervals • {} samples    Median {:.2} ms    P95 {:.2} ms    Peak {:.2} ms",g.len(),g[g.len()/2] as f32/1000.,g[(g.len()-1)*95/100] as f32/1000.,g.last().unwrap().to_owned() as f32/1000.));
+                ui.label(format!("Worker report intervals • {} samples    Median {:.2} ms    P95 {:.2} ms    P99 {:.2} ms    Peak {:.2} ms",g.len(),g[g.len()/2] as f32/1000.,g[(g.len()-1)*95/100] as f32/1000.,g[(g.len()-1)*99/100]as f32/1000.,g.last().unwrap().to_owned() as f32/1000.));
             }
             if !matches!(mode, 2 | 3) {
                 ui.monospace(format!(
@@ -159,17 +175,27 @@ impl Scope {
                 ui.colored_label(crate::mint(), "Profile preview");
             }
             ui.label("Oldest to newest");
+            if !self.reference.is_empty() {
+                ui.colored_label(
+                    Color32::from_rgb(218, 137, 41),
+                    "Saved raw • aligned by sample order",
+                );
+            }
         });
         let (r, p) = ui.allocate_painter(vec2(ui.available_width(), 150.), Sense::hover());
         let b = r.rect;
         p.rect_filled(b, 6., crate::card_color());
         p.hline(b.x_range(), b.center().y, Stroke::new(1_f32, crate::line()));
-        for mapped in [false, true] {
+        let current: Vec<_> = self.samples.iter().copied().collect();
+        for (samples, mapped, saved) in [
+            (&self.reference, false, true),
+            (&current, false, false),
+            (&current, true, false),
+        ] {
             if mapped && (a >= 6 || matches!(mode, 2 | 3)) {
                 continue;
             }
-            let points: Vec<_> = self
-                .samples
+            let points: Vec<_> = samples
                 .iter()
                 .enumerate()
                 .map(|(i, (f, v))| {
@@ -191,7 +217,7 @@ impl Scope {
                         _ => f.motion[a - 6] as f32 / 1600.,
                     };
                     pos2(
-                        b.left() + i as f32 * b.width() / self.samples.len() as f32,
+                        b.left() + i as f32 * b.width() / samples.len() as f32,
                         b.center().y - 70. * y.clamp(-1., 1.),
                     )
                 })
@@ -199,7 +225,16 @@ impl Scope {
             if points.len() > 1 {
                 p.add(Shape::line(
                     points,
-                    Stroke::new(1.6_f32, if mapped { crate::mint() } else { crate::blue() }),
+                    Stroke::new(
+                        1.6_f32,
+                        if saved {
+                            Color32::from_rgb(218, 137, 41)
+                        } else if mapped {
+                            crate::mint()
+                        } else {
+                            crate::blue()
+                        },
+                    ),
                 ));
             }
         }
@@ -281,4 +316,131 @@ fn offsets_baseline() {
     );
     assert!(scope.offsets()[0] > a[0]);
     assert_eq!(scope.offsets()[1], a[1]);
+}
+
+impl Scope {
+    const HEADER: &'static str =
+        "elapsed_us,lx,ly,rx,ry,l2,r2,pitch,yaw,roll,out_lx,out_ly,out_rx,out_ry,out_l2,out_r2";
+    fn trace_path(&self) -> std::io::Result<&std::path::Path> {
+        let p = std::path::Path::new(self.path.trim());
+        if !p.is_absolute() || p.extension().and_then(|s| s.to_str()) != Some("csv") {
+            return Err(std::io::Error::other("Use an absolute .csv path"));
+        }
+        Ok(p)
+    }
+    fn save_trace(&self) -> std::io::Result<String> {
+        use std::io::Write;
+        let mut data = Vec::new();
+        writeln!(data, "{}", Self::HEADER)?;
+        for ((f, v), t) in self.samples.iter().zip(&self.timestamps) {
+            write!(data, "{}", t.duration_since(self.timestamps[0]).as_micros())?;
+            for n in f
+                .axis
+                .into_iter()
+                .chain(f.trigger)
+                .map(i32::from)
+                .chain(f.motion[..3].iter().copied().map(i32::from))
+                .chain(v[11..17].iter().copied())
+            {
+                write!(data, ",{n}")?;
+            }
+            writeln!(data)?;
+        }
+        let mut file = std::fs::File::create_new(self.trace_path()?)?;
+        file.write_all(&data)?;
+        file.sync_all()?;
+        Ok(format!("Saved {} samples", self.samples.len()))
+    }
+    fn load_trace(&mut self) -> std::io::Result<String> {
+        use std::io::{Error, Read};
+        let invalid = || Error::other("Invalid PadScope CSV (1–1,000 samples)");
+        let path = self.trace_path()?;
+        if !path.is_file() {
+            return Err(invalid());
+        }
+        let mut data = String::new();
+        std::fs::File::open(path)?
+            .take(256001)
+            .read_to_string(&mut data)?;
+        let mut lines = data.lines();
+        if data.len() > 256000 || lines.next() != Some(Self::HEADER) {
+            return Err(invalid());
+        }
+        let mut rows = Vec::new();
+        let mut prev = 0;
+        for line in lines {
+            let mut fields = line.split(',');
+            let t = fields
+                .next()
+                .and_then(|x| x.parse::<u64>().ok())
+                .ok_or_else(invalid)?;
+            if t < prev || rows.len() >= 1000 {
+                return Err(invalid());
+            }
+            prev = t;
+            let mut next = || {
+                fields
+                    .next()
+                    .and_then(|x| x.parse::<i32>().ok())
+                    .ok_or_else(invalid)
+            };
+            let mut f = Frame::default();
+            let mut v = [0; 19];
+            for n in f.axis.iter_mut().chain(&mut f.trigger) {
+                *n = u8::try_from(next()?).map_err(|_| invalid())?;
+            }
+            for n in &mut f.motion[..3] {
+                *n = i16::try_from(next()?).map_err(|_| invalid())?;
+            }
+            for (i, n) in v[11..17].iter_mut().enumerate() {
+                *n = next()?;
+                if !(if i < 4 { -32767..=32767 } else { 0..=255 }).contains(n) {
+                    return Err(invalid());
+                }
+            }
+            if fields.next().is_some() {
+                return Err(invalid());
+            }
+            rows.push((f, v));
+        }
+        if rows.is_empty() {
+            return Err(invalid());
+        }
+        self.baseline = Some(std::array::from_fn(|i| {
+            rows.iter().map(|(f, _)| f.offset(i)).fold(0., f32::max)
+        }));
+        self.reference = rows;
+        Ok(format!(
+            "Loaded {} samples over {} ms",
+            self.reference.len(),
+            prev / 1000
+        ))
+    }
+}
+#[test]
+fn csv_comparison() {
+    let path = std::env::temp_dir().join(format!("padscope-{}.csv", std::process::id()));
+    let mut s = Scope {
+        path: path.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    for _ in 0..1005 {
+        s.push(
+            Frame {
+                motion: [-900, 50, 2, 0, 0, 0],
+                ..Default::default()
+            },
+            [123; 19],
+        );
+    }
+    s.save_trace().unwrap();
+    assert!(s.save_trace().is_err());
+    s.load_trace().unwrap();
+    assert_eq!(s.reference.len(), 1000);
+    assert_eq!(s.reference[0].0.motion[0], -900);
+    assert_eq!(s.reference[0].1[16], 123);
+    std::fs::write(&path, format!("{}\n0,999", Scope::HEADER)).unwrap();
+    assert!(s.load_trace().is_err());
+    assert_eq!(s.reference.len(), 1000);
+    std::fs::remove_file(path).unwrap();
 }
