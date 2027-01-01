@@ -45,6 +45,7 @@ impl Controls {
         }
         if let Some(d) = dev {
             if self.worker.is_none() && self.resume.as_ref() == Some(&d.identity) {
+                self.light = None;
                 match Bridge::configured(d, &self.bank) {
                     Ok(w) => {
                         self.worker = Some(w);
@@ -121,6 +122,7 @@ impl Controls {
                         "Auto Profiles",
                         "Output Slots",
                         "Settings",
+                        "PadScope",
                         "Log",
                     ]
                     .iter()
@@ -224,6 +226,7 @@ impl Controls {
                                 self.worker = None;
                                 self.notice.clear()
                             } else if let Some(d) = dev {
+                                self.light = None;
                                 match Bridge::configured(d, &self.bank) {
                                     Ok(b) => {
                                         self.active = None;
@@ -346,11 +349,19 @@ impl Controls {
                             self.page = 1;
                             self.tab = 2
                         }
-                        let c = self.bank.list[self.current()].rgb;
+                        let live = self
+                            .worker
+                            .as_ref()
+                            .and_then(|w| w.stats.lock().ok()?.color);
+                        let c = live.unwrap_or(self.bank.list[self.current()].rgb);
                         let (r, response) = ui.allocate_exact_size(vec2(36., 9.), Sense::hover());
                         ui.painter()
                             .rect_filled(r, 3., Color32::from_rgb(c[0], c[1], c[2]));
-                        response.on_hover_text("Saved profile color, not live hardware state");
+                        response.on_hover_text(if live.is_some() {
+                            "Last automatic RGB command"
+                        } else {
+                            "Profile RGB, not live hardware state"
+                        });
                     });
                 });
                 ui.add_space(6.);
@@ -590,6 +601,9 @@ Err(e)=>self.notice=e.to_string()
                     ));
                 });
             }
+            5 => self
+                .scope
+                .panel(ui, self.worker.as_ref(), self.bank.list[idx].output_mode),
             _ => {
                 ui.horizontal(|ui| {
                     ui.heading("Log");

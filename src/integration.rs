@@ -137,11 +137,11 @@ impl Slots {
                     .unwrap_or_default();
             }
         }
-        for s in &mut self.slots {
+        for (i, s) in self.slots.iter_mut().enumerate() {
             if s.worker.is_none() {
                 if let Some(p) = s.resume.clone() {
                     if let Ok(d) = Device::select(Some(&s.id)) {
-                        match Bridge::start(&d, p) {
+                        match Bridge::slot(&d, p, i + 1) {
                             Ok(w) => {
                                 s.worker = Some(w);
                                 s.error.clear()
@@ -209,7 +209,8 @@ impl Slots {
                         .clicked()
                     {
                         let p = bank.list[s.chosen].clone();
-                        match Device::select(Some(&s.id)).and_then(|d| Bridge::start(&d, p.clone()))
+                        match Device::select(Some(&s.id))
+                            .and_then(|d| Bridge::slot(&d, p.clone(), i + 1))
                         {
                             Ok(w) => {
                                 s.worker = Some(w);

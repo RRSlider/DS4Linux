@@ -5,6 +5,7 @@ mod desktop;
 #[path = "editor.rs"]
 mod editor;
 pub struct Controls {
+    scope: crate::scope::Scope,
     updates: crate::release::Updates,
     dsu: Option<crate::dsu::Stream>,
     games: Vec<(String, String)>,
@@ -67,6 +68,7 @@ impl Default for Controls {
         let prefs = editor::Preferences::load();
         Self {
             tray: None,
+            scope: Default::default(),
             updates: Default::default(),
             more: Default::default(),
             games: vec![],
@@ -135,6 +137,7 @@ impl Controls {
             self.preview = Default::default();
         }
         self.values = self.preview.process(p, f, std::time::Instant::now());
+        self.scope.push(f, self.values);
         self.axes.push_back(f.axis);
         if self.axes.len() > 180 {
             self.axes.pop_front();
@@ -203,6 +206,7 @@ impl Controls {
         self.dsu = None;
         self.worker = None;
         self.recording = None;
+        self.scope = Default::default();
         self.axes.clear();
         self.latest = crate::pad::Frame {
             axis: [128; 4],
@@ -447,11 +451,12 @@ ui.end_row();
             ui.label("Start output before launching a game. Save all keeps your settings across restarts.");
         } else {
             card().show(ui,|ui|{
-ui.set_min_width(ui.available_width());ui.strong("Light bar");
+ui.set_min_width(ui.available_width());ui.strong("Light bar");crate::lighting::editor(ui,p,&mut self.scope.sim,unlocked);
+if let Some(w)=&self.worker{let m=w.stats.lock().unwrap();if let Some(c)=m.color{ui.label(format!("Last RGB command   {:?}",c));}if let Some(err)=&m.error{ui.label(err);}}
 ui.horizontal(|ui|{
 ui.add_enabled_ui(unlocked,|ui|{ui.color_edit_button_srgb(&mut p.rgb);});
 ui.monospace(format!("#{:02X}{:02X}{:02X}",p.rgb[0],p.rgb[1],p.rgb[2]));
-if ui.add_enabled(dev.is_some(),Button::new("Apply color")).clicked(){
+if ui.add_enabled(unlocked&&dev.is_some(),Button::new("Apply color")).clicked(){
 let result=(||{if self.light.is_none(){self.light=Some(Light::open(dev.unwrap())?);}
 self.light.as_mut().unwrap().set(p.rgb)})();
 self.notice=match result{Ok(())=>"Light command sent".into(),Err(e)=>e.to_string()};

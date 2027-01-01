@@ -118,6 +118,8 @@ pub struct Profile {
     pub zone: [u8; 2],
     pub flip: [bool; 2],
     pub swap: bool,
+    #[serde(default)]
+    pub lighting: crate::lighting::Settings,
     pub rgb: [u8; 3],
     pub gain: [u8; 2],
     pub grab: bool,
@@ -139,6 +141,7 @@ impl Default for Profile {
             zone: [10; 2],
             flip: [false; 2],
             swap: false,
+            lighting: Default::default(),
             rgb: [20, 110, 190],
             gain: [70; 2],
             grab: true,
@@ -493,6 +496,7 @@ fn feedback(
     Ok(())
 }
 pub struct Bridge {
+    pub stats: std::sync::Arc<std::sync::Mutex<crate::scope::Live>>,
     watch: Option<mpsc::Sender<()>>,
     pub switched: Option<mpsc::Receiver<usize>>,
 
@@ -540,6 +544,12 @@ impl Bridge {
     }
 
     pub fn start(src: &pad::Device, p: Profile) -> io::Result<Self> {
+        Self::slot(src, p, 0)
+    }
+    pub fn slot(src: &pad::Device, p: Profile, slot: usize) -> io::Result<Self> {
+        let stats = std::sync::Arc::new(std::sync::Mutex::new(crate::scope::Live::default()));
+        let meter = stats.clone();
+        let mut lights = crate::lighting::Driver::default();
         let mut raw = pad::Device::select(Some(&src.identity))?;
         raw.lock_output()?;
         if raw.node != src.node || raw.pid != src.pid {
@@ -585,17 +595,29 @@ impl Bridge {
                             }
                         }
                         engine = crate::actions::Engine::default();
+                        lights = Default::default();
                         p = next;
                     }
                     for _ in 0..32 {
                         let Some(f) = raw.next()? else { break };
-                        last = Instant::now();
+                        let now = Instant::now();
+                        let gap = now.duration_since(last);
+                        last = now;
+                        lights.tick(&raw, &p, f, now, gap, slot, None);
+                        if let Ok(mut m) = meter.try_lock() {
+                            m.add(gap.as_micros() as u64);
+                            m.color = lights.last();
+                            m.error = lights.error.clone();
+                        }
                         if p.output_mode == 3 {
                             continue;
                         }
                         let out = engine.process(&p, f, last);
                         send_virtual(&mut v, p.output_mode, out, &mut prev)?;
                         aux.apply(engine.keys, engine.delta)?;
+                        if let Ok(mut m) = meter.try_lock() {
+                            m.mapped = out;
+                        }
                     }
                     if last.elapsed() > Duration::from_millis(500) {
                         return Err(io::Error::other("Controller stopped reporting"));
@@ -609,6 +631,7 @@ impl Bridge {
                 Ok(())
             })?;
         Ok(Self {
+            stats,
             watch: None,
             switched: None,
             changes,
