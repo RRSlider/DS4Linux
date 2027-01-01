@@ -1,6 +1,60 @@
 use crate::bridge::{Profile, DEST, SRC};
 use std::{io, path::Path};
 use xml::reader::{EventReader, XmlEvent};
+fn virtual_key(v: &str) -> Option<usize> {
+    Some(match v.parse::<u16>().ok()? {
+        1 => 18,
+        2 => 19,
+        4 => 20,
+        5 => 21,
+        6 => 22,
+        32 => 23,
+        13 => 24,
+        27 => 25,
+        9 => 26,
+        16 => 27,
+        17 => 28,
+        18 => 29,
+        38 => 30,
+        40 => 31,
+        37 => 32,
+        39 => 33,
+        n @ 65..=90 => 34 + (n - 65) as usize,
+        n @ 49..=57 => 60 + (n - 49) as usize,
+        48 => 69,
+        n @ 112..=123 => 70 + (n - 112) as usize,
+        _ => return None,
+    })
+}
+fn simple_macro(v: &str) -> Option<Vec<crate::actions::Step>> {
+    let mut held = Vec::new();
+    let mut steps = Vec::new();
+    for token in v.split('/') {
+        let n = token.parse::<u32>().ok()?;
+        if (320..=60300).contains(&n) {
+            if steps.len() >= 128 {
+                return None;
+            }
+            steps.push(crate::actions::Step {
+                ms: (n - 300).into(),
+                key: held.first().copied().unwrap_or(17),
+                chord: held.iter().skip(1).copied().collect(),
+                led: None,
+                rumble: [0, 0],
+            });
+        } else {
+            let k = virtual_key(token)?;
+            if let Some(i) = held.iter().position(|x| *x == k) {
+                held.remove(i);
+            } else if held.len() < 18 {
+                held.push(k);
+            } else {
+                return None;
+            }
+        }
+    }
+    (held.is_empty() && !steps.is_empty()).then_some(steps)
+}
 pub fn load(path: &Path) -> io::Result<(Profile, String)> {
     if !path.is_absolute() || !path.is_file() || path.metadata()?.len() > 1_000_000 {
         return Err(io::Error::other("Select an XML file under 1 MB"));
@@ -48,6 +102,49 @@ pub fn load(path: &Path) -> io::Result<(Profile, String)> {
                 let side = usize::from(key.starts_with('R'));
                 let ok = if nodes.len() == 1 {
                     match (key.as_str(), n) {
+                        ("RumbleAutostopTime", _) if v.parse::<u16>().is_ok() => {
+                            p.cutoff = v.parse().unwrap();
+                            true
+                        }
+                        ("MaxSatRainbow", Some(x)) if x <= 100 => {
+                            p.lighting.saturation = x;
+                            true
+                        }
+                        ("TouchpadClickPassthru" | "GyroMouseToggle" | "TrackballMode", _)
+                            if matches!(v.to_ascii_lowercase().as_str(), "true" | "false") =>
+                        {
+                            let on = v.eq_ignore_ascii_case("true");
+                            match key.as_str() {
+                                "TouchpadClickPassthru" => p.native_click = on,
+                                "GyroMouseToggle" => p.actions.motion.toggle = on,
+                                _ => p.actions.motion.trackball = on,
+                            }
+                            true
+                        }
+                        ("touchSensitivity", Some(x)) => {
+                            p.actions.motion.touch_scale = x.into();
+                            true
+                        }
+                        ("GyroMouseStickOutputStick", _)
+                            if matches!(v, "LeftStick" | "RightStick") =>
+                        {
+                            p.actions.motion.left = v == "LeftStick";
+                            true
+                        }
+                        ("GyroMouseStickOutputStickAxes", _) if matches!(v, "X" | "Y" | "XY") => {
+                            p.actions.motion.axis = match v {
+                                "X" => 1,
+                                "Y" => 2,
+                                _ => 0,
+                            };
+                            true
+                        }
+                        ("LeftTriggerMiddle" | "RightTriggerMiddle", Some(x))
+                            if x < p.tuning.trigger_max[side] =>
+                        {
+                            p.tuning.trigger_min[side] = x;
+                            true
+                        }
                         ("RumbleBoost", Some(x)) if x <= 100 => {
                             p.gain = [x; 2];
                             true
@@ -127,7 +224,11 @@ pub fn load(path: &Path) -> io::Result<(Profile, String)> {
                             p.tuning.precise[side].axial = v == "Axial";
                             true
                         }
-                        ("L2MaxZone" | "R2MaxZone", Some(x)) if (1..=100).contains(&x) => {
+                        ("L2MaxZone" | "R2MaxZone", Some(x))
+                            if (1..=100).contains(&x)
+                                && ((x as u16 * 255 + 50) / 100)
+                                    > p.tuning.trigger_min[side] as u16 =>
+                        {
                             p.tuning.trigger_max[side] = ((x as u16 * 255 + 50) / 100) as u8;
                             true
                         }
@@ -141,7 +242,10 @@ pub fn load(path: &Path) -> io::Result<(Profile, String)> {
                         }
                         _ => false,
                     }
-                } else if nodes.len() == 3 && nodes[1] == "Control" && nodes[2] == "Button" {
+                } else if nodes.len() == 3
+                    && nodes[1] == "Control"
+                    && matches!(nodes[2].as_str(), "Key" | "Button" | "Macro")
+                {
                     let src = match key.as_str() {
                         "DpadUp" => "Up",
                         "DpadRight" => "Right",
@@ -162,9 +266,32 @@ pub fn load(path: &Path) -> io::Result<(Profile, String)> {
                         "Unbound" => "Off",
                         x => x,
                     };
-                    if let (Some(i), Some(j)) = (
-                        SRC.iter().position(|n| n.eq_ignore_ascii_case(src)),
-                        DEST[..18].iter().position(|n| n.eq_ignore_ascii_case(dst)),
+                    let source = SRC.iter().position(|n| n.eq_ignore_ascii_case(src));
+                    if nodes[2] == "Macro" {
+                        if let (Some(source), Some(steps)) = (source, simple_macro(v)) {
+                            if p.actions.sequences.len() < 16
+                                && !p.actions.sequences.iter().any(|s| s.source == source)
+                            {
+                                p.actions.sequences.push(crate::actions::Sequence {
+                                    source,
+                                    mode: 0,
+                                    steps,
+                                    trigger: Default::default(),
+                                });
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else if let (Some(i), Some(j)) = (
+                        source,
+                        if nodes[2] == "Key" {
+                            virtual_key(v)
+                        } else {
+                            DEST[..18].iter().position(|n| n.eq_ignore_ascii_case(dst))
+                        },
                     ) {
                         p.map[i] = j;
                         true
@@ -217,4 +344,14 @@ fn windows() {
     .unwrap();
     assert!(load(&path).is_err());
     std::fs::remove_file(path).unwrap();
+}
+#[test]
+fn supported_xml_actions() {
+    let steps = simple_macro("17/65/400/65/17").unwrap();
+    assert_eq!((steps[0].key, steps[0].ms), (28, 100));
+    assert_eq!(steps[0].chord, [34]);
+    for bad in ["65/400", "65/301/65", "999999/65", "65//65"] {
+        assert!(simple_macro(bad).is_none());
+    }
+    assert_eq!(DEST[virtual_key("123").unwrap()], "Key F12");
 }

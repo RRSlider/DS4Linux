@@ -203,6 +203,15 @@ pub struct Bank {
     pub index: usize,
 }
 impl Bank {
+    pub fn rules_for(&self, slot: usize) -> Self {
+        let mut b = self.clone();
+        for p in &mut b.list {
+            if p.actions.player != 0 && p.actions.player as usize != slot + 1 {
+                p.actions.game.clear()
+            }
+        }
+        b
+    }
     pub fn conflict(&self) -> Option<String> {
         let mut games = std::collections::HashSet::new();
         for p in &self.list {
@@ -234,7 +243,10 @@ impl Bank {
                 .map(str::trim)
                 .filter(|x| !x.is_empty())
             {
-                if !games.insert(g.to_lowercase()) {
+                if (1..=4)
+                    .filter(|i| p.actions.player == 0 || *i == p.actions.player)
+                    .any(|i| !games.insert((i, g.to_lowercase())))
+                {
                     return Some(format!(
                         "Duplicate game rule for {g}. Remove one under Auto Profiles."
                     ));
@@ -685,7 +697,7 @@ impl Bridge {
             Self::slot(src, bank.list[bank.index].clone(), slot)?
         };
         if bank.list.iter().any(|p| !p.actions.game.trim().is_empty()) {
-            let bank = bank.clone();
+            let bank = bank.rules_for(slot);
             let changes = worker.changes.clone();
             let (tx, rx) = mpsc::channel();
             let (notify, events) = mpsc::channel();
@@ -1430,4 +1442,20 @@ fn old_settings_and_new_keys() {
     b.save(&path).unwrap();
     assert_eq!(Bank::load(&path).unwrap().list[0].tuning.layer[0], 70);
     std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn player_rules() {
+    let mut b = Bank {
+        index: 0,
+        list: vec![Profile::default(); 2],
+    };
+    for (i, p) in b.list.iter_mut().enumerate() {
+        p.actions.game = "same.exe".into();
+        p.actions.player = (i + 1) as u8;
+    }
+    assert!(b.conflict().is_none());
+    assert!(b.rules_for(0).list[1].actions.game.is_empty());
+    assert_eq!(b.rules_for(1).list[1].actions.game, "same.exe");
+    b.list[0].actions.player = 0;
+    assert!(b.conflict().is_some());
 }

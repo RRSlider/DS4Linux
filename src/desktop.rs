@@ -561,7 +561,7 @@ impl Controls {
                         }
                     }
                 });
-                ui.label("Additional slots can follow these rules with their own fallback. Stop and restart a slot after edits.");
+                ui.label("Player 0 means all. Players 1–4 can have different profiles for the same game. Stop and restart a slot after edits.");
                 #[cfg(not(windows))]
 ui.label("Rules accept executable names, paths, steam:AppID or RetroArch core filenames. KWin uses the focused process only.");
                 #[cfg(not(windows))]
@@ -571,8 +571,11 @@ ui.label("Rules accept executable names, paths, steam:AppID or RetroArch core fi
                 #[cfg(not(windows))]
 ui.label("Enter executable names separated by commas. Focused X11 games take priority, then the first running match.");
                 ui.label("Choose a fallback on Controllers. Stop output to edit rules.");
-                if ui.button("Check current match").clicked() {
-                    let i = crate::actions::match_running(&self.bank.list, self.bank.index);
+                if ui.button("Check player 1 match").clicked() {
+                    let i = crate::actions::match_running(
+                        &self.bank.rules_for(0).list,
+                        self.bank.index,
+                    );
                     let p = &self.bank.list[i];
                     self.notice = format!(
                         "{} • {} • {}",
@@ -602,6 +605,7 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
                         .show(ui, |ui| {
                             ui.strong("Priority");
                             ui.strong("Profile");
+                            ui.strong("Player");
                             ui.strong("Game executables");
                             ui.end_row();
                             for (i, p) in self.bank.list.iter_mut().enumerate() {
@@ -615,6 +619,11 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
                                     }
                                 });
                                 ui.label(&p.name);
+                                ui.add_enabled(
+                                    unlocked,
+                                    DragValue::new(&mut p.actions.player).range(0..=4),
+                                )
+                                .on_hover_text("0 matches all players");
                                 ui.add_enabled(
                                     unlocked,
                                     TextEdit::singleline(&mut p.actions.game)

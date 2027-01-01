@@ -353,7 +353,7 @@ impl Controls {
         }
         if !self.import_notes.is_empty() {
             Window::new("Windows profile import").default_width(470.).show(ui.ctx(),|ui|{
-ui.label("Review imported values before starting. Program launches and Windows macros are skipped.");
+ui.label("Review imported values before starting. Check keyboard bindings and macros. Only balanced supported key sequences with waits are translated. Program launches are ignored.");
 ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes);});if ui.button("Close report").clicked(){self.import_notes.clear();}});
         }
         if self.recording.is_some() {

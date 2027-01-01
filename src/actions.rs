@@ -52,6 +52,8 @@ pub struct Actions {
     pub motion: crate::motion::Motion,
     pub game: String,
     #[serde(default)]
+    pub player: u8,
+    #[serde(default)]
     pub foreground: bool,
     pub gyro: bool,
     #[serde(default)]
@@ -80,6 +82,7 @@ impl Default for Actions {
             overlap: false,
             foreground: false,
             game: String::new(),
+            player: 0,
             motion: Default::default(),
             gyro: false,
             pointer: 0,
@@ -96,7 +99,8 @@ impl Default for Actions {
 }
 impl Actions {
     pub fn valid(&self) -> bool {
-        self.motion.valid()
+        self.player <= 4
+            && self.motion.valid()
             && self.pointer <= 4
             && self.gate <= 14
             && self.threshold <= 500
