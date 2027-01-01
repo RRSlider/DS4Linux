@@ -5,6 +5,7 @@ mod desktop;
 #[path = "editor.rs"]
 mod editor;
 pub struct Controls {
+    next_profile: Option<std::sync::mpsc::Receiver<()>>,
     emergency: Option<std::sync::mpsc::Receiver<()>>,
     last_input: std::time::Instant,
     attached: Option<String>,
@@ -74,6 +75,7 @@ impl Default for Controls {
         let prefs = editor::Preferences::load();
         Self {
             tray: None,
+            next_profile: None,
             emergency: None,
             last_input: std::time::Instant::now(),
             attached: None,
@@ -131,8 +133,15 @@ impl Controls {
         use ksni::blocking::TrayMethods;
         let (tx, rx) = std::sync::mpsc::channel();
         self.emergency = Some(rx);
-        match crate::integration::Tray(ctx.clone(), tx).spawn() {
-            Ok(h) => self.tray = Some(h),
+        let (next, rx) = std::sync::mpsc::channel();
+        self.next_profile = Some(rx);
+        match crate::integration::Tray(ctx.clone(), tx, next).spawn() {
+            Ok(h) => {
+                self.tray = Some(h);
+                if self.prefs.minimized {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+            }
             Err(e) => self.notice = format!("Tray unavailable: {e}"),
         }
     }
@@ -263,14 +272,21 @@ impl Controls {
                 self.active = Some(next)
             }
         }
+        let cycle = self
+            .next_profile
+            .as_ref()
+            .is_some_and(|rx| rx.try_recv().is_ok());
+        if cycle && self.worker.is_none() {
+            self.notice = "Start primary output before cycling profiles".into();
+        }
         if let Some(w) = self.worker.as_ref() {
-            for action in w.events.try_iter().take(16) {
+            for action in w.events.try_iter().take(16).chain(cycle.then_some(3)) {
                 match action {
                     1 => self.notice = format!("Battery   {status}"),
                     2 => self.notice = "Gyro toggled for this session".into(),
                     3 => {
                         let next = (self.current() + 1) % self.bank.list.len();
-                        if w.changes.send(self.bank.list[next].clone()).is_ok() {
+                        if dev.is_some() && w.changes.send(self.bank.list[next].clone()).is_ok() {
                             self.active = Some(next);
                             self.notice = "Profile changed until next automatic switch".into();
                         }
@@ -294,7 +310,7 @@ ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes
         }
         if self.recording.is_some() {
             ui.heading("Recording button combinations");
-            ui.label("Release all buttons between steps. Up to 32 steps.");
+            ui.label("Recording mapped controls. Analog trigger travel becomes a digital press. Up to 32 steps.");
             if ui.button("Finish recording").clicked() {
                 let p = &mut self.bank.list[self.bank.index];
                 if let Some(seq) = self.recording.take().unwrap().finish(p) {
@@ -450,7 +466,7 @@ ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes
         let p = &mut bank.list[if unlocked { bank.index } else { selected }];
         if self.tab == 4 && unlocked {
             if self.recording.is_some() {
-                ui.label("Recording one button at a time, up to 32 steps.");
+                ui.label("Recording resolved buttons and chords, up to 32 steps.");
                 if ui.button("Finish recording").clicked() {
                     if let Some(seq) = self.recording.take().unwrap().finish(p) {
                         p.actions.sequences.push(seq)

@@ -166,7 +166,7 @@ pub struct Engine {
     pub events: Vec<usize>,
     pub rumble: Option<([u8; 2], u16)>,
     pub vibrating: bool,
-    previous_step: Option<(usize, usize, u64)>,
+    previous_step: Option<(usize, usize, Instant, u64)>,
     pub led: Option<[u8; 3]>,
     latched: bool,
     flick: crate::motion::Flick,
@@ -302,6 +302,7 @@ impl Engine {
                         let id = (
                             i,
                             j,
+                            start,
                             now.duration_since(start).as_millis() as u64
                                 / seq.steps.iter().map(|s| s.ms).sum::<u64>().max(1),
                         );
@@ -1497,4 +1498,33 @@ fn swipe_drag() {
         e.process(&p, f, t + Duration::from_millis(ms));
         assert_eq!(e.keys & 1, held);
     }
+}
+#[test]
+fn legacy_bank_and_macro_restart() {
+    let mut b = crate::bridge::Bank::load(std::path::Path::new("tests/legacy-1.4.1.json")).unwrap();
+    let p = &mut b.list[0];
+    let f = |buttons| Frame {
+        buttons,
+        axis: [128; 4],
+        ..Default::default()
+    };
+    assert_eq!(p.mapped(f(18)).0[3], 1);
+    assert_eq!(p.mapped(f(34)).1, 32);
+    assert_eq!(p.mapped(f(16)).1, 0);
+    assert_eq!(p.actions.sequences[0].steps[0].rumble, [0, 0]);
+    p.actions.sequences[0].steps[0].rumble = [30, 15];
+    let mut e = Engine::default();
+    let t = Instant::now();
+    for (ms, button, start) in [
+        (0, 0, false),
+        (10, 4, true),
+        (20, 0, false),
+        (30, 4, true),
+        (130, 0, false),
+    ] {
+        e.process(p, f(button), t + Duration::from_millis(ms));
+        assert_eq!(e.rumble.is_some(), start);
+    }
+    assert!(!e.vibrating);
+    assert_eq!(e.led, None);
 }

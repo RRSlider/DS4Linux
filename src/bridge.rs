@@ -208,14 +208,12 @@ impl Bank {
                 if !p.actions.overlap && !shared.insert((s.source, s.trigger.modifier)) {
                     return Some(format!("{} shares {} across actions. Enable overlapping actions explicitly or change the trigger.",p.name,SRC[s.source]));
                 }
-                if (!s.steps.is_empty() || s.trigger.special != 0)
-                    && !used.insert((
-                        s.source,
-                        s.trigger.modifier,
-                        s.trigger.long,
-                        s.trigger.double,
-                    ))
-                {
+                if !used.insert((
+                    s.source,
+                    s.trigger.modifier,
+                    s.trigger.long,
+                    s.trigger.double,
+                )) {
                     return Some(format!(
                         "{} has multiple sequences on {}. Choose different triggers.",
                         p.name, SRC[s.source]
@@ -254,7 +252,8 @@ impl Bank {
         }
         if b.index >= b.list.len()
             || b.list.iter().any(|p| {
-                p.curves.iter().any(|n| !(-75..=150).contains(n))
+                p.force.iter().any(|&x| x > 100)
+                    || p.curves.iter().any(|n| !(-75..=150).contains(n))
                     || p.center.iter().any(|v| v.unsigned_abs() > 24)
                     || p.output_mode > 4
                     || !p.tuning.valid()
@@ -719,6 +718,14 @@ impl Bridge {
                             aux.apply(0, [0; 2])?
                         } else {
                             aux.configure(&next)?
+                        }
+                        if next.gain != p.gain
+                            || next.cutoff != p.cutoff
+                            || next.swap_motors != p.swap_motors
+                        {
+                            for e in slots.iter_mut().flatten() {
+                                let _: io::Result<()> = FFEffect::stop(e);
+                            }
                         }
                         if next.output_mode != p.output_mode {
                             slots = std::array::from_fn(|_| None);
@@ -1325,4 +1332,32 @@ fn independent_evdev() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn old_settings_and_new_keys() {
+    let p = Profile::default();
+    let mut v = serde_json::to_value(&p).unwrap();
+    let t = v["tuning"].as_object_mut().unwrap();
+    t.remove("extended_keys");
+    for key in ["alternate", "layer"] {
+        t.insert(key.into(), serde_json::json!(vec![70; 18]));
+    }
+    for k in ["onset", "uid", "reserve", "swap_motors", "cutoff"] {
+        v.as_object_mut().unwrap().remove(k);
+    }
+    let dir = std::env::temp_dir().join(format!("ds4linux-upgrade-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("profile.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({"index":0,"list":[v]})).unwrap(),
+    )
+    .unwrap();
+    let mut b = Bank::load(&path).unwrap();
+    assert_eq!(b.list[0], p);
+    b.list[0].tuning.layer[0] = 70;
+    b.save(&path).unwrap();
+    assert_eq!(Bank::load(&path).unwrap().list[0].tuning.layer[0], 70);
+    std::fs::remove_dir_all(dir).unwrap();
 }

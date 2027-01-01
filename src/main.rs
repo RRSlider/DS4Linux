@@ -371,8 +371,8 @@ impl eframe::App for Scope {
         CentralPanel::default()
             .frame(Frame::new().fill(bg()).inner_margin(14))
             .show(ctx, |ui| {
-                ScrollArea::vertical()
-                    .id_salt(self.controls.page)
+                ScrollArea::both()
+                    .id_salt((self.controls.page, self.controls.tab))
                     .show(ui, |ui| self.panel(ui));
             });
         ctx.request_repaint_after(Duration::from_millis(if self.dev.is_some() {
@@ -437,7 +437,7 @@ fn main() -> eframe::Result {
         "DS4Linux",
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
-                .with_inner_size([940., 745.])
+                .with_inner_size([1020., 780.])
                 .with_min_inner_size([810., 440.]),
             ..Default::default()
         },

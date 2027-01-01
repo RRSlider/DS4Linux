@@ -257,7 +257,10 @@ impl Controls {
                     if self.more.active() > 0 {
                         ui.label(format!("+{} slots", self.more.active()));
                     }
-                    if (self.more.active() > 0 || self.dsu.is_some())
+                    if (self.more.active() > 0
+                        || self.dsu.is_some()
+                        || self.light.is_some()
+                        || self.fx.is_some())
                         && ui.button("Stop all").clicked()
                     {
                         self.stop_outputs();
@@ -344,6 +347,13 @@ impl Controls {
                 let Some(d) = dev else {
                     if self.resume.is_some() {
                         ui.label("Waiting for the same controller to resume. Stop cancels.");
+                        if let Some(t) = self
+                            .worker
+                            .as_ref()
+                            .and_then(|w| w.stats.lock().ok()?.waiting)
+                        {
+                            ui.label(format!("Virtual slot held for {t} seconds"));
+                        }
                     }
                     ui.heading("No controller connected");
                     ui.label(status);
@@ -531,6 +541,7 @@ impl Controls {
                         }
                     }
                 });
+                ui.label("Additional slots can follow these rules with their own fallback. Stop and restart a slot after edits.");
                 ui.label("Rules accept executable names, paths, steam:AppID or RetroArch core filenames. KWin uses the focused process only.");
                 if self.helper.is_none() {
                     ui.label("Process fallback can keep minimized games active. Stop output before typing elsewhere.");
@@ -673,6 +684,14 @@ impl Controls {
             }
             4 => {
                 ui.heading("Settings");
+                ui.collapsing("Compatibility and diagnostics",|ui|{
+let mut summary=format!("DS4Linux {} / {}\n",env!("CARGO_PKG_VERSION"),std::env::consts::ARCH);
+if let Some(d)=dev{summary+=&format!("{} / {} / {:.0} Hz / {} rejected reports\n",crate::pad::model(d.pid).unwrap_or("Controller"),if d.bt{"Bluetooth"}else{"USB"},rate,d.rejected);}
+for (name,path)in [("Virtual input","/dev/uinput"),("Extended USB HID","/dev/uhid")]{let ok=std::fs::OpenOptions::new().read(true).write(true).open(path).is_ok();summary+=&format!("{name} access • {}\n",if ok{"available"}else{"unavailable"});}
+if let Some(w)=&self.worker{if let Ok(m)=w.stats.try_lock(){summary+=&format!("Reports {} / last gap {} µs / evdev readback {}\n",m.n,m.gap,m.readback.as_ref().is_some_and(Result::is_ok));}}
+ui.monospace(&summary);if ui.button("Copy anonymous summary").clicked(){ui.ctx().copy_text(summary);}
+ui.label("No identifiers, filenames or profiles included. Virtual output can coexist with Steam Input or raw HID. Check for duplicate input in your game.");
+ui.label("Alt+1 through Alt+7 switches pages. Ctrl+Shift+Esc stops outputs here.");});
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
                         Slider::new(&mut self.prefs.idle_bt, 0..=120)
@@ -710,7 +729,8 @@ impl Controls {
                 card().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.strong("Interface");
-                    ui.checkbox(&mut self.prefs.notify, "Desktop notifications");
+                    ui.checkbox(&mut self.prefs.minimized,"Start minimized when a tray is available");
+ui.checkbox(&mut self.prefs.notify, "Desktop notifications");
                     ui.checkbox(&mut self.readings, "Show controller readings");
                     ui.checkbox(
                         &mut self.preview_enabled,

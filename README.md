@@ -1,4 +1,4 @@
-# DS4Linux 1.4.1
+# DS4Linux 2.0
 
 A Rust controller monitor and remapper for Linux. The primary test device is a wired DualShock 4 V2. Start in monitor mode, tune a profile against live readings, then enable output when ready.
 
@@ -10,6 +10,10 @@ Download the [latest release](https://github.com/RRSlider/DS4Linux/releases/late
 
 Run as your desktop user. Device permissions depend on the distribution. The packages do not change permissions, start a service or enable login launch. Monitoring needs controller hidraw read access. Virtual devices require writable /dev/uinput and access to the gamepad event device. Check the Log if Start fails.
 
+## Upgrading from 1.x
+
+Before saving new settings, back up profiles.json and interface.json in the padscope folder under XDG_CONFIG_HOME (normally ~/.config). Restore both before downgrading. Version 2 migrates legacy shift inheritance automatically. Review any trigger conflict before starting. Use **Allow normal and timed actions to fire together** only if you intend to run both.
+
 ## First session
 
 Where a system tray is available, choose **Stop all outputs** from the DS4Linux menu to stop virtual controllers, motion streaming and effects, and cancel pending reconnects.
@@ -17,28 +21,28 @@ Where a system tray is available, choose **Stop all outputs** from the DS4Linux 
 1. Connect a controller. **Controllers** shows the primary pad, transport, battery, driver readings and input history. Choose a fallback profile here. Monitoring alone sends no game controls.
 2. Open **Profiles → Controls**. Select a button in the diagram to remap it. The table below includes the same mappings. Stick clicks are the two moving stick circles. Local preview displays predicted virtual axes and held keys. Very short actions may pass between redraws.
 3. Create, duplicate or rename profiles. **Save all** writes the entire profile bank and fallback selection. **Revert all** discards unsaved edits. Closing with unsaved edits offers save, discard or cancel. Deletion requires confirmation. Duplicates start without automatic game rules.
-4. **Import / export** accepts a full file path, for example /tmp/my-game.json. Export saves the current profile to a new file. Import accepts a single DS4Linux profile bank under 1 MB and clears game rules. Review imported bindings before starting. DS4Windows XML import supports common pad mappings, RGB, rumble, output mode and basic stick zones. It lists skipped fields and ignores program launches and Windows macros. Review mappings before enabling output.
+4. **Import / export** accepts a full file path, for example /tmp/my-game.json. Export saves the current profile to a new file. Import accepts a single DS4Linux profile bank under 1 MB and clears game rules. Review imported bindings before starting. DS4Windows XML import supports common pad mappings, RGB, rumble, output mode and basic stick zones, rotation, fuzz, trigger maximums and selected battery lighting options. The report lists imported values and skipped paths. Imports that set DS4Win lighting or battery mode enable automatic lighting when started. It lists skipped fields and ignores program launches and Windows macros. Review mappings before enabling output.
 5. Click **Start** for primary virtual output. Use **Stop** before editing. The application creates an Xbox 360 compatible Linux controller. Select it in the game. If another system such as Steam Input is also remapping your pad, choose one input path. Exclusive mode grabs the physical gamepad event node only. Raw HID, native touchpad and other desktop interfaces may still see input.
 
 ![Controller readings](Controllers.png)
 
 ## Lighting and PadScope
 
-Under **Profiles → Light bar & rumble**, Driver leaves the controller alone. Choose Battery for low, half and full colors. Try the preview slider without changing hardware. Select charging effects, warning threshold, brightness and idle dimming. Select Player for per-slot colors or Reactive for stick, button and trigger feedback. The Game color option requires Extended USB HID. Start applies automation and Stop attempts to restore the original driver color. A manually applied color lasts until Restore, Start, disconnection or exit.
+Under **Profiles → Light bar & rumble**, Driver leaves the controller alone. Choose Battery for low, half and full colors. Try the preview slider without changing hardware. Select charging effects, warning threshold, brightness and idle dimming. Set rainbow saturation, scale brightness with charge or speed up low-battery flashes. Power effects can take priority over game and macro colors. Select Player for editable per-slot colors or Reactive for stick, button and trigger feedback. The Game color option requires Extended USB HID. Start applies automation and Stop attempts to restore the original driver color. A manually applied color lasts until Restore, Start, disconnection or exit.
 
 ![Battery and charging preview](Lighting.png)
 
-**PadScope** compares raw samples and profile predictions. Clear and rotate a stick around its edge to fill 32 directions. With output active, the input worker reports its observed timing and last sent axes. These are neither end-to-end latency nor independent game readback.
+**PadScope** compares raw samples and profile predictions. Clear and rotate a stick around its edge to fill 32 directions. With output active, the input worker reports its observed timing and last sent axes. For Xbox and evdev PS4 outputs, a separate device handle samples the kernel state at about 10 Hz and compares it with the matching sent state in device units. Game processing and end-to-end latency remain outside this measurement. Set baseline stores peak raw offset in memory. Clear samples preserves that reference. Reset all removes it.
 
 ![PadScope](PadScope.png)
 
 ## Profile setup
 
-Use **Create from preset** for a starting layout. Give it a unique name and save. Link to pad remembers the profile name locally by device ID. Relink after renaming. Device links are stored in interface preferences outside the profile backup. Earlier profiles load with the new features off. Back up before downgrading because earlier versions ignore new settings.
+Use **Create from preset** for a starting layout. Give it a unique name and save. Link to pad stores a local reference to a new stable profile identifier. Save all after linking. Relink older name-based links once before renaming. The Calibration menu on Controllers stores resting centers and gyro bias per pad. Apply these values to each desired profile and save. Device links are stored in interface preferences outside the profile backup. Earlier profiles load with the new features off. Back up before downgrading because earlier versions ignore new settings.
 
-Under **Advanced sticks and two-stage triggers**, set independent axial or radial shaping, vertical scaling, rotation, noise filtering and Bézier control points. Hair mode fires from movement. Hip delays the first stage. Exclusive replaces the first action on full pull when an extra action is set. Button debounce is off by default.
+Under **Advanced sticks and two-stage triggers**, set independent axial or radial shaping, vertical scaling, rotation, noise filtering and Bézier control points. Hair mode fires from movement. Hip delays the first stage. Exclusive replaces the first action on full pull when an extra action is set. Button debounce is off by default. Outer ring assigns a control to movement past a configurable radius. Function keys F1–F12 are available in the mapping lists.
 
-Macro triggers include directions, modifiers, double taps within 300 ms and holds of 450 ms. Add LED steps with automatic lighting enabled. Battery status, next profile and rumble shortcuts target the primary slot. Gyro toggle lasts until a profile change. Touchpad pointer mode supports two-finger scrolling and optional inertia. Touch to stick uses one contact for right-stick position.
+Macro triggers include directions, modifiers, double taps and holds. The default 300 ms and 450 ms windows are editable. Each step can pulse the heavy and light motors. The motor limit caps individual evdev rumble uploads and macro effects. Extended HID feedback bypasses this setting. Add LED steps with automatic lighting enabled. Battery status, next profile and rumble shortcuts target the primary slot. Gyro toggle lasts until a profile change. Touchpad pointer mode supports two-finger scrolling and optional inertia. Touch to stick uses one contact for right-stick position. The mouse response menu adds rotation, sensitivity, inversion, jitter control and a tap followed by a second touch for dragging. Gyro swipes fire once until the motion falls below the rearm threshold. Flick Stick entry and release thresholds are independent.
 
 ## Output options
 
@@ -66,13 +70,13 @@ Stick tuning includes anti-dead zones, custom response points, travel limits and
 
 Enter exact executable or Linux process names separated by commas under **Auto Profiles**. Duplicate names block saving and starting. Move up changes priority. A worker checks the current user's running process names once a second while primary output is enabled. Among multiple matches it prefers an identifiable focused X11 window, then list order. Require focus limits an individual rule to confirmed foreground matches. Choose a neutral fallback profile because fallback remains active even without a match. The optional KDE helper tries KWin focus over session D-Bus and falls back to process matching if unavailable. Steam IDs are best effort. Add an executable rule if a launch lacks Steam metadata. Process matching reads selected local process information including paths and arguments for supported launchers. Minimized games can match. Proton may expose shortened names. Avoid matching generic launchers. A switch releases pending mapped inputs, cancels macros and retains the virtual gamepad when the output type stays the same.
 
-**Output Slots** offers up to four controllers. The primary pad gets live monitoring, automatic profiles and same-identity resume. Stop while waiting cancels resume. Starting a second DS4Linux output worker for the same device is blocked. Slots 2–4 have separate Start/Stop and use a snapshot of the chosen profile. They try to resume on same-identity reconnect. Restart to load changes. Stop all also shuts down DSU. Exiting the application releases every slot.
+**Output Slots** offers up to four controllers. The primary pad gets live monitoring, automatic profiles and same-identity resume. Stop while waiting cancels resume. Starting a second DS4Linux output worker for the same device is blocked. Slots 2–4 have separate Start/Stop and use a snapshot of the chosen profile. Enable Follow game rules before starting an additional slot to use automatic switching with that slot’s chosen fallback and a snapshot of the profile bank. They try to resume on same-identity reconnect. Restart to load changes. Stop all also shuts down DSU. Exiting the application releases every slot.
 
 Sony DualShock 4 V1/V2 and standard DualSense/Edge reports are recognized. Pair via the desktop Bluetooth settings. For initial DS4 pairing, disconnect USB and hold Share and PS until the light flashes quickly. Minimal Bluetooth packets only carry basic controls. Linux permissions must grant access to the controller's hidraw, gamepad event device and /dev/uinput for output. Optional idle disconnect uses bluetoothctl. It is disabled by default. Pairing and permissions stay under desktop control.
 
 ## Desktop
 
-Settings offers a manual GitHub release check through curl. Updates are installed manually. Back up all profiles writes profiles.backup.json, replacing the previous backup. Preview backup loads it for review. Save all commits the restoration. Revert all cancels. Settings stores theme, preview, controller readings and diagram preferences in interface.json beside the profile bank. The status notifier provides Show and Quit actions on compatible desktops. Login launch is opt-in and creates a user autostart file. It starts the monitor without output. Log holds 200 recent events in memory. Export visible log saves the filtered list beside profiles.
+Settings offers a manual GitHub release check through curl. Updates are installed manually. Back up all profiles writes profiles.backup.json, replacing the previous backup. Preview backup loads it for review. Save all commits the restoration. Revert all cancels. Settings stores theme, preview, controller readings and diagram preferences in interface.json beside the profile bank. The tray provides Show, Stop all outputs, Next active profile and Quit. Cycling changes primary output until the next automatic switch. Start minimized requires a tray. Alt+1 through Alt+7 navigate pages. Ctrl+Shift+Esc stops all outputs while the app has focus. Settings → Compatibility and diagnostics checks permissions and can copy a summary without profile names or device identifiers. Login launch is opt-in and creates a user autostart file. It starts the monitor without output. Log holds 200 recent events in memory. Export visible log saves the filtered list beside profiles.
 
 ## Build and test
 

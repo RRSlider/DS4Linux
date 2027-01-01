@@ -9,6 +9,7 @@ use std::{
 pub(super) struct Preferences {
     pub calibration: std::collections::BTreeMap<String, ([i8; 4], [i16; 2], i16)>,
     pub links: std::collections::BTreeMap<String, String>,
+    pub minimized: bool,
     pub idle_bt: u16,
     pub theme: usize,
     pub readings: bool,
@@ -21,6 +22,7 @@ impl Default for Preferences {
         Self {
             calibration: Default::default(),
             links: Default::default(),
+            minimized: false,
             idle_bt: 0,
             theme: 0,
             readings: true,

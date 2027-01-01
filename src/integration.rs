@@ -9,7 +9,11 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-pub struct Tray(pub Context, pub std::sync::mpsc::Sender<()>);
+pub struct Tray(
+    pub Context,
+    pub std::sync::mpsc::Sender<()>,
+    pub std::sync::mpsc::Sender<()>,
+);
 impl Tray {
     fn show(&self) {
         for cmd in [
@@ -49,6 +53,15 @@ impl ksni::Tray for Tray {
                 activate: Box::new(|t: &mut Self| {
                     let _ = t.1.send(());
                     t.show();
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Next active profile".into(),
+                activate: Box::new(|t: &mut Self| {
+                    let _ = t.2.send(());
+                    t.0.request_repaint();
                 }),
                 ..Default::default()
             }

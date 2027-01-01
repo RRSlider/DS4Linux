@@ -1,0 +1,316 @@
+{
+  "list": [
+    {
+      "join": false,
+      "force": [
+        0,
+        0
+      ],
+      "persistent": false,
+      "output_mode": 0,
+      "tuning": {
+        "precise": [
+          {
+            "axial": false,
+            "square": false,
+            "rotation": 0,
+            "vertical": 100,
+            "bezier": false,
+            "points": [
+              25,
+              25,
+              75,
+              75
+            ],
+            "stage": "Normal",
+            "hysteresis": 12,
+            "delay": 90,
+            "fuzz": 0
+          },
+          {
+            "axial": false,
+            "square": false,
+            "rotation": 0,
+            "vertical": 100,
+            "bezier": false,
+            "points": [
+              25,
+              25,
+              75,
+              75
+            ],
+            "stage": "Normal",
+            "hysteresis": 12,
+            "delay": 90,
+            "fuzz": 0
+          }
+        ],
+        "debounce": 0,
+        "anti": [
+          0,
+          0
+        ],
+        "max": [
+          100,
+          100
+        ],
+        "snap": [
+          0,
+          0
+        ],
+        "custom": [
+          false,
+          false
+        ],
+        "points": [
+          [
+            25,
+            50,
+            75
+          ],
+          [
+            25,
+            50,
+            75
+          ]
+        ],
+        "trigger_min": [
+          0,
+          0
+        ],
+        "trigger_max": [
+          255,
+          255
+        ],
+        "trigger_curve": [
+          0,
+          0
+        ],
+        "threshold": [
+          128,
+          128
+        ],
+        "full": [
+          17,
+          17
+        ],
+        "shift": 4,
+        "layer": [
+          70,
+          3,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70
+        ],
+        "second": 5,
+        "alternate": [
+          70,
+          23,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70,
+          70
+        ]
+      },
+      "actions": {
+        "motion": {
+          "left": false,
+          "adaptive": false,
+          "trackball": false,
+          "steer_right": false,
+          "trim": 0,
+          "damping": 0,
+          "pitch": 100,
+          "smoothing": 12,
+          "roll": false,
+          "toggle": false,
+          "steering": false,
+          "degrees": 45,
+          "flick": false,
+          "turn": 3600,
+          "duration": 110,
+          "regions": false,
+          "split": [
+            960,
+            471
+          ],
+          "taps": [
+            17,
+            17,
+            17,
+            17
+          ]
+        },
+        "game": "",
+        "foreground": false,
+        "gyro": false,
+        "pointer": 0,
+        "gate": 6,
+        "speed": 100,
+        "threshold": 24,
+        "invert": false,
+        "roll_bias": 0,
+        "bias": [
+          0,
+          0
+        ],
+        "touch": [
+          17,
+          17,
+          17,
+          17,
+          17,
+          17
+        ],
+        "sequences": [
+          {
+            "trigger": {
+              "modifier": null,
+              "long": false,
+              "double": false,
+              "special": 0
+            },
+            "source": 2,
+            "mode": 0,
+            "steps": [
+              {
+                "led": [
+                  40,
+                  50,
+                  60
+                ],
+                "chord": [
+                  1
+                ],
+                "key": 3,
+                "ms": 90
+              }
+            ]
+          }
+        ]
+      },
+      "name": "Standard",
+      "map": [
+        2,
+        0,
+        1,
+        3,
+        4,
+        5,
+        15,
+        16,
+        6,
+        7,
+        9,
+        10,
+        8,
+        17,
+        11,
+        12,
+        13,
+        14
+      ],
+      "zone": [
+        10,
+        10
+      ],
+      "flip": [
+        false,
+        false
+      ],
+      "swap": false,
+      "lighting": {
+        "mode": "Battery",
+        "low": [
+          250,
+          45,
+          40
+        ],
+        "mid": [
+          230,
+          172,
+          25
+        ],
+        "warning": [
+          255,
+          30,
+          0
+        ],
+        "charging": [
+          255,
+          110,
+          0
+        ],
+        "charged": [
+          0,
+          230,
+          110
+        ],
+        "react": [
+          255,
+          80,
+          140
+        ],
+        "warn": 15,
+        "alarm": "Normal",
+        "charge": "Normal",
+        "full": false,
+        "brightness": 80,
+        "period": 8,
+        "reverse": false,
+        "idle": 0,
+        "stall": 0
+      },
+      "rgb": [
+        20,
+        110,
+        190
+      ],
+      "gain": [
+        70,
+        70
+      ],
+      "grab": true,
+      "curves": [
+        0,
+        0
+      ],
+      "flip_x": [
+        false,
+        false
+      ],
+      "center": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "index": 0
+}
