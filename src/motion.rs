@@ -3,6 +3,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Motion {
+    pub left: bool,
+    pub adaptive: bool,
+    pub trackball: bool,
+    pub steer_right: bool,
+    pub trim: i16,
+    pub damping: u8,
     pub pitch: u16,
     pub smoothing: u8,
     pub roll: bool,
@@ -19,6 +25,12 @@ pub struct Motion {
 impl Default for Motion {
     fn default() -> Self {
         Self {
+            left: false,
+            adaptive: false,
+            trackball: false,
+            steer_right: false,
+            trim: 0,
+            damping: 0,
             pitch: 100,
             smoothing: 12,
             roll: false,
@@ -51,6 +63,9 @@ impl Motion {
     pub fn edit(&mut self, ui: &mut eframe::egui::Ui) {
         use eframe::egui::*;
         ui.collapsing("Advanced motion, steering and Flick Stick", |ui| {
+            ui.checkbox(&mut self.trackball, "Touchpad trackball momentum");
+            ui.checkbox(&mut self.left, "Aim with left stick");
+            ui.checkbox(&mut self.adaptive, "Reduce smoothing during fast turns");
             ui.checkbox(&mut self.toggle, "Toggle gyro on button press");
             ui.checkbox(&mut self.roll, "Use roll instead of yaw");
             ui.add(
@@ -63,7 +78,20 @@ impl Motion {
                     .text("Smoothing")
                     .suffix(" ms"),
             );
-            ui.checkbox(&mut self.steering, "Accelerometer steering on left X");
+            ui.checkbox(&mut self.steering, "Accelerometer steering");
+            if self.steering {
+                ui.checkbox(&mut self.steer_right, "Steer on right X");
+                ui.add(
+                    Slider::new(&mut self.trim, -45..=45)
+                        .text("Center trim")
+                        .suffix("°"),
+                );
+                ui.add(
+                    Slider::new(&mut self.damping, 0..=150)
+                        .text("Steering filter")
+                        .suffix(" ms"),
+                );
+            }
             ui.add(
                 Slider::new(&mut self.degrees, 10..=90)
                     .text("Full tilt")
@@ -110,6 +138,7 @@ impl Motion {
 }
 #[derive(Default)]
 pub struct Flick {
+    steer: f32,
     angle: Option<f32>,
     remaining: f32,
     left: f32,
@@ -120,8 +149,15 @@ impl Flick {
             let x = f.motion[3] as f32;
             let y = (f.motion[4] as f32).hypot(f.motion[5] as f32);
             if x.hypot(y) > 1000. {
-                o[11] = (x.atan2(y).to_degrees() / m.degrees as f32 * 32767.).clamp(-32767., 32767.)
-                    as i32;
+                let aim = ((x.atan2(y).to_degrees() - m.trim as f32) / m.degrees as f32 * 32767.)
+                    .clamp(-32767., 32767.);
+                self.steer += (aim - self.steer)
+                    * if m.damping == 0 {
+                        1.
+                    } else {
+                        1. - (-1000. * dt / m.damping as f32).exp()
+                    };
+                o[if m.steer_right { 13 } else { 11 }] = self.steer.round() as i32;
             }
         }
         if !m.flick {

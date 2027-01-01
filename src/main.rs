@@ -9,6 +9,7 @@ mod lighting;
 mod migrate;
 mod motion;
 mod pad;
+mod precision;
 mod release;
 mod scope;
 mod tuning;

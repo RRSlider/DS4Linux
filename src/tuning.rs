@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tuning {
+    pub precise: [crate::precision::Precision; 2],
+    pub debounce: u8,
     pub anti: [u8; 2],
     pub max: [u8; 2],
     pub snap: [u8; 2],
@@ -25,6 +27,8 @@ pub struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         Self {
+            precise: Default::default(),
+            debounce: 0,
             anti: [0; 2],
             max: [100; 2],
             snap: [0; 2],
@@ -49,7 +53,9 @@ impl Tuning {
             && self.shift <= 14
             && self.layer.iter().all(|&v| v <= DEST.len())
             && (0..2).all(|i| {
-                self.anti[i] <= 75
+                self.precise[i].vertical <= 200
+                    && self.precise[i].fuzz <= 12
+                    && self.anti[i] <= 75
                     && (51..=100).contains(&self.max[i])
                     && self.snap[i] <= 100
                     && self.points[i].iter().all(|x| *x <= 100)
@@ -69,7 +75,9 @@ impl Tuning {
             return 0.;
         }
         let t = t.min(1.);
-        let y = if self.custom[i] {
+        let y = if self.precise[i].bezier {
+            self.precise[i].curve(t)
+        } else if self.custom[i] {
             let [a, b, c] = self.points[i];
             let v = [0, a, b, c, 100];
             let j = ((t * 4.) as usize).min(3);
@@ -114,6 +122,11 @@ impl Tuning {
 pub fn edit(ui: &mut Ui, p: &mut Profile) {
     let t = &mut p.tuning;
     ui.collapsing("Advanced sticks and two-stage triggers", |ui| {
+        ui.add(
+            Slider::new(&mut t.debounce, 0..=60)
+                .text("Button debounce")
+                .suffix(" ms"),
+        );
         ui.columns(2, |cols| {
             for (i, c) in cols.iter_mut().enumerate() {
                 c.push_id(i, |ui| {
@@ -133,7 +146,11 @@ pub fn edit(ui: &mut Ui, p: &mut Profile) {
                             .suffix(" ms")
                             .text("Snapback guard"),
                     );
-                    ui.checkbox(&mut t.custom[i], "Custom response");
+                    t.precise[i].edit(ui);
+                    ui.add_enabled(
+                        !t.precise[i].bezier,
+                        Checkbox::new(&mut t.custom[i], "Custom response"),
+                    );
                     if t.custom[i] {
                         for j in 0..3 {
                             ui.add(

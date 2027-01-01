@@ -1,0 +1,258 @@
+use crate::{bridge::Profile, pad::Frame};
+use eframe::egui::*;
+use std::time::{Duration, Instant};
+#[derive(Default, Debug, PartialEq, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub enum Stage {
+    #[default]
+    Normal,
+    Exclusive,
+    Hair,
+    Hip,
+}
+#[derive(Debug, PartialEq, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Precision {
+    pub axial: bool,
+    pub square: bool,
+    pub rotation: i16,
+    pub vertical: u16,
+    pub bezier: bool,
+    pub points: [u8; 4],
+    pub stage: Stage,
+    pub hysteresis: u8,
+    pub delay: u16,
+    pub fuzz: u8,
+}
+impl Default for Precision {
+    fn default() -> Self {
+        Self {
+            axial: false,
+            square: false,
+            rotation: 0,
+            vertical: 100,
+            bezier: false,
+            points: [25, 25, 75, 75],
+            stage: Stage::Normal,
+            hysteresis: 12,
+            delay: 90,
+            fuzz: 0,
+        }
+    }
+}
+impl Precision {
+    pub fn curve(&self, x: f32) -> f32 {
+        let [a, b, c, d] = self.points.map(|v| v.min(100) as f32 / 100.);
+        let f = |t: f32, p: f32, q: f32| {
+            3. * (1. - t).powi(2) * t * p + 3. * (1. - t) * t * t * q + t * t * t
+        };
+        if x <= 0. || x >= 1. {
+            return x.clamp(0., 1.);
+        }
+        let (mut l, mut h) = (0., 1.);
+        for _ in 0..14 {
+            let t = (l + h) * 0.5;
+            if f(t, a, c) < x {
+                l = t
+            } else {
+                h = t
+            }
+        }
+        f((l + h) * 0.5, b, d)
+    }
+    pub fn stick(&self, p: &Profile, i: usize, f: Frame) -> [f32; 2] {
+        let [x, y] = p.corrected(f, i);
+        let (s, c) = (self.rotation as f32).to_radians().sin_cos();
+        let x1 = x * c - y * s;
+        let y1 = (x * s + y * c) * self.vertical as f32 / 100.;
+        let d = p.zone[i] as f32 / 100.;
+        let max = p.tuning.max[i] as f32 / 100.;
+        let response = |v: f32| p.tuning.curve(i, (v - d) / (max - d), p.curves[i]);
+        if self.axial {
+            return [x1, y1].map(|a| a.signum() * response(a.abs()));
+        }
+        let r = x1.hypot(y1);
+        let divisor = if self.square {
+            x1.abs().max(y1.abs())
+        } else {
+            r
+        };
+        let k = response(r) / divisor.max(0.00001);
+        [x1 * k, y1 * k]
+    }
+    pub fn edit(&mut self, ui: &mut Ui) {
+        ui.checkbox(&mut self.axial, "Axial dead zones");
+        ui.add_enabled(
+            !self.axial,
+            Checkbox::new(&mut self.square, "Square output"),
+        );
+        ui.add(
+            Slider::new(&mut self.rotation, -180..=180)
+                .text("Rotation")
+                .suffix("°"),
+        );
+        ui.add(
+            Slider::new(&mut self.vertical, 10..=200)
+                .text("Vertical scale")
+                .suffix("%"),
+        );
+        ui.add(Slider::new(&mut self.fuzz, 0..=12).text("Noise filter"));
+        ui.checkbox(&mut self.bezier, "Cubic Bézier response");
+        if self.bezier {
+            for (v, name) in self.points.iter_mut().zip(["X1", "Y1", "X2", "Y2"]) {
+                ui.add(Slider::new(v, 0..=100).text(name));
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            for stage in [Stage::Normal, Stage::Exclusive, Stage::Hair, Stage::Hip] {
+                ui.selectable_value(&mut self.stage, stage, format!("{stage:?}"));
+            }
+        });
+        match self.stage {
+            Stage::Hair => {
+                ui.add(Slider::new(&mut self.hysteresis, 1..=100).text("Hair travel"));
+            }
+            Stage::Hip => {
+                ui.add(
+                    Slider::new(&mut self.delay, 10..=500)
+                        .text("Soft pull delay")
+                        .suffix(" ms"),
+                );
+            }
+            Stage::Exclusive => {
+                ui.label("Full pull replaces the first stage.");
+            }
+            _ => {}
+        }
+    }
+}
+#[derive(Default)]
+pub struct Filter {
+    last: Option<Frame>,
+    edge: [Option<Instant>; 15],
+    start: [Option<Instant>; 2],
+    high: [bool; 2],
+    peak: [u8; 2],
+}
+impl Filter {
+    pub fn apply(&mut self, p: &Profile, mut f: Frame, now: Instant) -> Frame {
+        let t = &p.tuning;
+        if let Some(prev) = self.last {
+            for i in 0..15 {
+                let mask = if i == 14 { 0xff << 14 } else { 1 << i };
+                if (prev.buttons ^ f.buttons) & mask != 0 {
+                    if self.edge[i].is_some_and(|at| {
+                        now.duration_since(at) < Duration::from_millis(t.debounce as u64)
+                    }) {
+                        f.buttons = (f.buttons & !mask) | (prev.buttons & mask)
+                    } else {
+                        self.edge[i] = Some(now)
+                    }
+                }
+            }
+            for i in 0..4 {
+                if f.axis[i].abs_diff(prev.axis[i]) <= t.precise[i / 2].fuzz
+                    && f.axis[i].abs_diff(128) > 1
+                    && !matches!(f.axis[i], 0 | 255)
+                {
+                    f.axis[i] = prev.axis[i]
+                }
+            }
+        }
+        self.last = Some(f);
+        for i in 0..2 {
+            let opt = &t.precise[i];
+            let raw = f.trigger[i];
+            let threshold = opt.hysteresis.max(1);
+            match opt.stage {
+                Stage::Hair => {
+                    if self.high[i] {
+                        self.peak[i] = self.peak[i].max(raw);
+                        if self.peak[i] - raw >= threshold || raw <= t.trigger_min[i] {
+                            self.high[i] = false;
+                            self.peak[i] = raw;
+                        }
+                    } else {
+                        self.peak[i] = self.peak[i].min(raw);
+                        if (raw - self.peak[i] >= threshold && raw > t.trigger_min[i])
+                            || raw >= t.trigger_max[i]
+                        {
+                            self.high[i] = true;
+                            self.peak[i] = raw;
+                        }
+                    }
+                    f.trigger[i] = if self.high[i] { 255 } else { 0 };
+                }
+                Stage::Hip => {
+                    if raw <= t.trigger_min[i] {
+                        self.start[i] = None
+                    } else if raw < t.trigger_max[i]
+                        && now.duration_since(*self.start[i].get_or_insert(now))
+                            < Duration::from_millis(opt.delay as u64)
+                    {
+                        f.trigger[i] = 0;
+                    }
+                }
+                _ => {}
+            }
+            if matches!(opt.stage, Stage::Hair | Stage::Hip) {
+                let bit = 1 << (6 + i);
+                if f.trigger[i] > t.trigger_min[i] {
+                    f.buttons |= bit
+                } else {
+                    f.buttons &= !bit
+                }
+            }
+        }
+        f
+    }
+}
+#[test]
+fn geometry() {
+    let mut p = Profile::default();
+    let f = Frame {
+        axis: [255, 255, 128, 128],
+        ..Default::default()
+    };
+    let opt = &mut p.tuning.precise[0];
+    opt.bezier = true;
+    for x in 0..100 {
+        let v = x as f32 / 100.;
+        assert!((opt.curve(v) - v).abs() < 0.001)
+    }
+    opt.square = true;
+    assert_eq!(&p.output(f)[11..13], &[32767, 32767]);
+    p.tuning.precise[0].axial = true;
+    assert_eq!(
+        p.output(Frame {
+            axis: [255, 131, 128, 128],
+            ..f
+        })[12],
+        0
+    );
+}
+#[test]
+fn stages() {
+    let t = Instant::now();
+    let mut p = Profile::default();
+    p.tuning.debounce = 10;
+    p.tuning.precise[0].stage = Stage::Hair;
+    let mut filter = Filter::default();
+    for (ms, v, b, want) in [
+        (0, 0, 0, 0),
+        (1, 20, 1, 255),
+        (2, 18, 0, 255),
+        (15, 7, 0, 0),
+    ] {
+        let f = filter.apply(
+            &p,
+            Frame {
+                trigger: [v, 0],
+                buttons: b,
+                ..Default::default()
+            },
+            t + Duration::from_millis(ms),
+        );
+        assert_eq!(f.trigger[0], want);
+        assert_eq!(f.buttons & 1, u32::from(ms == 1 || ms == 2));
+    }
+}

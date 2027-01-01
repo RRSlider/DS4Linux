@@ -264,7 +264,15 @@ impl Profile {
                     if v == 255 && !self.tuning.muted(i, f) {
                         b[self.tuning.full[j]] = 255
                     }
-                    if matches!(dst, 15 | 16) {
+                    if v == 255
+                        && matches!(
+                            self.tuning.precise[j].stage,
+                            crate::precision::Stage::Exclusive | crate::precision::Stage::Hip
+                        )
+                        && self.tuning.full[j] != 17
+                    {
+                        0
+                    } else if matches!(dst, 15 | 16) {
                         v as i32
                     } else if v >= self.tuning.threshold[j] {
                         255
@@ -297,15 +305,8 @@ impl Profile {
             out[i] = (b[i] >= 128) as i32
         }
         for i in 0..2 {
-            let [x, y] = self.corrected(f, i).map(|v| v * 127.5);
-            let r = x.hypot(y);
-            let d = self.zone[i] as f32 * 1.275;
-            let k = self.tuning.curve(
-                i,
-                (r - d) / (self.tuning.max[i] as f32 * 1.275 - d),
-                self.curves[i],
-            ) * 32767.
-                / r.max(0.001);
+            let [x, y] = self.tuning.precise[i].stick(self, i, f);
+            let k = 32767.;
             let j = 11 + 2 * (i ^ self.swap as usize);
             out[j] = (x * k).round() as i32 * if self.flip_x[i] { -1 } else { 1 };
             out[j + 1] = (y * k).round() as i32 * if self.flip[i] { -1 } else { 1 };
@@ -637,6 +638,7 @@ impl Bridge {
                         }
                         send_virtual(&mut v, p.output_mode, out, &mut prev)?;
                         aux.apply(engine.keys, engine.delta)?;
+                        aux.scroll(engine.wheel)?;
                         if let Ok(mut m) = meter.try_lock() {
                             m.mapped = out;
                         }

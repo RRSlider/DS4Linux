@@ -45,7 +45,7 @@ impl Output {
                     .flat_map(|k| std::iter::once(&k.key).chain(k.chord.iter()))
             }));
         let mut keyboard = false;
-        let mut mouse = p.actions.pointer > 0 || p.actions.motion.flick;
+        let mut mouse = matches!(p.actions.pointer, 1..=3) || p.actions.motion.flick;
         for &key in keys {
             keyboard |= key >= 23;
             mouse |= (18..23).contains(&key)
@@ -70,6 +70,7 @@ impl Output {
                     .with_relative_axes(&AttributeSet::from_iter([
                         RelativeAxisCode::REL_X,
                         RelativeAxisCode::REL_Y,
+                        RelativeAxisCode::REL_WHEEL,
                     ]))?
                     .build()?,
             )
@@ -79,6 +80,14 @@ impl Output {
     pub fn configure(&mut self, p: &crate::bridge::Profile) -> io::Result<()> {
         self.apply(0, [0; 2])?;
         self.prepare(p)
+    }
+    pub fn scroll(&mut self, n: i32) -> io::Result<()> {
+        if n != 0 {
+            if let Some(d) = self.mouse.as_mut() {
+                d.emit(&[InputEvent::new(2, 8, n)])?;
+            }
+        }
+        Ok(())
     }
     pub fn apply(&mut self, mask: u64, xy: [i32; 2]) -> io::Result<()> {
         if self.previous == mask && xy == [0; 2] {

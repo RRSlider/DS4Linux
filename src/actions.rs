@@ -85,7 +85,7 @@ impl Default for Actions {
 impl Actions {
     pub fn valid(&self) -> bool {
         self.motion.valid()
-            && self.pointer <= 3
+            && self.pointer <= 4
             && self.gate <= 14
             && self.threshold <= 500
             && self.speed <= 400
@@ -143,6 +143,11 @@ fn press(o: &mut [i32; 19], keys: &mut u64, key: usize) {
 }
 #[derive(Default)]
 pub struct Engine {
+    filter: crate::precision::Filter,
+    pub wheel: i32,
+    scroll: Option<i32>,
+    travel: i32,
+    drift: [f32; 2],
     pressed: [Option<Instant>; 16],
     tapped: [Option<Instant>; 16],
     pub action: Option<usize>,
@@ -166,6 +171,7 @@ pub struct Engine {
 }
 impl Engine {
     pub fn process(&mut self, p: &Profile, f: Frame, now: Instant) -> [i32; 19] {
+        let f = self.filter.apply(p, f, now);
         let a = &p.actions;
         let old = self.last.replace(f.buttons).unwrap_or(f.buttons);
         let rising = f.buttons & !old;
@@ -312,13 +318,18 @@ impl Engine {
                 } else {
                     1. - (-dt * 1000. / a.motion.smoothing as f32).exp()
                 };
+                let alpha = if a.motion.adaptive {
+                    alpha + (1. - alpha) * (raw.abs() / 1800.).min(1.)
+                } else {
+                    alpha
+                };
                 self.smooth[i] += (value - self.smooth[i]) * alpha;
                 let sign = if i == 1 && a.invert { 1 } else { -1 };
                 if a.pointer == 1 {
                     self.fraction[i] += sign as f32 * self.smooth[i] * dt * 0.055;
                 } else {
-                    o[13 + i] =
-                        (o[13 + i] + sign * self.smooth[i].round() as i32).clamp(-32767, 32767);
+                    let j = if a.motion.left { 11 + i } else { 13 + i };
+                    o[j] = (o[j] + sign * self.smooth[i].round() as i32).clamp(-32767, 32767);
                 }
             }
         } else {
@@ -364,7 +375,7 @@ impl Engine {
             } else {
                 None
             };
-            if let Some(i) = key.filter(|_| a.pointer != 3) {
+            if let Some(i) = key.filter(|_| a.pointer < 3) {
                 let key = if i < 2 && a.motion.regions {
                     a.motion.region(x, y)
                 } else {
@@ -386,10 +397,37 @@ impl Engine {
                 o[13 + i] = 0
             }
         }
+        self.wheel = 0;
+        if let (3, Some((_, y)), Some((_, z))) = (a.pointer, f.touch[0], f.touch[1]) {
+            let center = (y as i32 + z as i32) / 2;
+            if let Some(old) = self.scroll.replace(center) {
+                self.travel += old - center;
+                self.wheel = (self.travel / 55).clamp(-5, 5);
+                self.travel %= 55;
+            }
+            self.drift = [0.; 2];
+        } else {
+            self.scroll = None;
+            self.travel = 0;
+        }
+        if a.pointer == 4 {
+            if let [Some((x, y)), None] = f.touch {
+                o[13] = ((x as i32 - 960) * 34).clamp(-32767, 32767);
+                o[14] = ((y as i32 - 471) * 69).clamp(-32767, 32767);
+            }
+        }
         if a.pointer == 3 && f.touch[1].is_none() {
             if let (Some((x, y)), Some((u, v))) = (f.touch[0], self.touch_prev) {
-                self.fraction[0] += (x as f32 - u as f32) * 0.6;
-                self.fraction[1] += (y as f32 - v as f32) * 0.6;
+                self.drift = [(x as f32 - u as f32) * 0.6, (y as f32 - v as f32) * 0.6];
+            } else if f.touch[0].is_none() && a.motion.trackball {
+                for v in &mut self.drift {
+                    *v *= (-dt * 18.).exp();
+                }
+            } else {
+                self.drift = [0.; 2];
+            }
+            for i in 0..2 {
+                self.fraction[i] += self.drift[i];
             }
             self.touch_prev = f.touch[0];
         } else {
@@ -415,7 +453,7 @@ pub fn editor(
     if !macros {
         ui.horizontal_wrapped(|ui| {
             ui.label("Mouse source");
-            for (i, t) in ["Off", "Gyro", "Right stick", "Touchpad"]
+            for (i, t) in ["Off", "Gyro", "Right stick", "Touchpad", "Touch to stick"]
                 .iter()
                 .enumerate()
             {
@@ -424,7 +462,7 @@ pub fn editor(
         });
         ui.checkbox(&mut a.gyro, "Enable gyro aim");
         a.motion.edit(ui);
-        ui.label("Gyro aims the right stick unless Gyro is selected as the mouse source.");
+        ui.label("Gyro uses the selected stick unless Gyro is the mouse source. Touchpad uses two fingers to scroll.");
         ui.horizontal(|ui| {
             ui.label("Activate");
             ComboBox::from_id_salt("gate")
@@ -1196,4 +1234,44 @@ fn timed_actions_and_chords() {
         e.process(&p, f(buttons), t + Duration::from_millis(ms));
         assert_eq!(e.action, expected);
     }
+}
+#[test]
+fn multi_touch_and_steer() {
+    let t = Instant::now();
+    let mut e = Engine::default();
+    let mut p = Profile::default();
+    p.actions.pointer = 3;
+    for (i, y) in [500, 390].into_iter().enumerate() {
+        e.process(
+            &p,
+            Frame {
+                touch: [Some((100, y)), Some((400, y))],
+                ..Default::default()
+            },
+            t + Duration::from_millis(i as u64 * 4),
+        );
+    }
+    assert_eq!(e.wheel, 2);
+    p.actions.pointer = 4;
+    let v = e.process(
+        &p,
+        Frame {
+            touch: [Some((960, 471)), None],
+            ..Default::default()
+        },
+        t + Duration::from_millis(8),
+    );
+    assert_eq!(&v[13..15], &[0, 0]);
+    assert_eq!(e.wheel, 0);
+    p.actions.motion.steering = true;
+    p.actions.motion.steer_right = true;
+    let v = e.process(
+        &p,
+        Frame {
+            motion: [0, 0, 0, 8192, 0, 8192],
+            ..Default::default()
+        },
+        t + Duration::from_millis(12),
+    );
+    assert_eq!(v[13], 32767);
 }
