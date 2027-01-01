@@ -128,6 +128,8 @@ pub struct Profile {
     #[serde(default)]
     pub persistent: bool,
     #[serde(default)]
+    pub reserve: bool,
+    #[serde(default)]
     pub output_mode: usize,
     #[serde(default)]
     pub tuning: crate::tuning::Tuning,
@@ -161,6 +163,7 @@ impl Default for Profile {
             join: false,
             force: [0; 2],
             persistent: false,
+            reserve: false,
             name: "Standard".into(),
             output_mode: 0,
             tuning: crate::tuning::Tuning::current(),
@@ -447,6 +450,29 @@ fn gamepad(ds4: bool) -> io::Result<VirtualDevice> {
     }
     v.build()
 }
+fn readback(v: &mut VirtualDevice, reader: &mut Option<Device>) -> io::Result<[i32; 19]> {
+    if reader.is_none() {
+        let path = v
+            .enumerate_dev_nodes_blocking()?
+            .next()
+            .ok_or(io::Error::other("No evdev node yet"))??;
+        let dev = Device::open(path)?;
+        if !dev.name().unwrap_or("").starts_with("DS4Linux ") {
+            return Err(io::Error::other("Output changed"));
+        }
+        *reader = Some(dev);
+    }
+    let d = reader.as_ref().unwrap();
+    let abs = d.get_abs_state()?;
+    let keys = d.get_key_state()?;
+    Ok(std::array::from_fn(|i| {
+        if i < 11 {
+            i32::from(keys.contains(KeyCode(BTN[i])))
+        } else {
+            abs[AXES[i - 11] as usize].value
+        }
+    }))
+}
 fn send_virtual(
     v: &mut Option<VirtualDevice>,
     mode: usize,
@@ -675,6 +701,8 @@ impl Bridge {
                 let mut p = p;
                 let mut engine = crate::actions::Engine::default();
                 let mut slots = std::array::from_fn(|_| None);
+                let mut reader = None;
+                let mut check = Instant::now();
                 let mut macro_fx = None;
                 let mut prev = [i32::MIN; 19];
                 let mut last = Instant::now();
@@ -688,6 +716,8 @@ impl Bridge {
                         }
                         if next.output_mode != p.output_mode {
                             slots = std::array::from_fn(|_| None);
+                            reader = None;
+                            meter.lock().unwrap().readback = None;
                             v = virtual_pad(next.output_mode)?;
                             ext = crate::extended::Extended::open(&raw, slot, next.output_mode)?;
                             prev = [i32::MIN; 19];
@@ -746,7 +776,12 @@ impl Bridge {
                                     ) {
                                         return Ok(());
                                     }
-                                    if wait.elapsed() > Duration::from_secs(30) {
+                                    if let Ok(mut m) = meter.try_lock() {
+                                        m.waiting = Some(wait.elapsed().as_secs());
+                                        m.readback = None;
+                                        m.mapped = [0; 19];
+                                    }
+                                    if !p.reserve && wait.elapsed() > Duration::from_secs(30) {
                                         return Err(io::Error::other(
                                             "Controller unavailable after 30 seconds",
                                         ));
@@ -763,6 +798,7 @@ impl Bridge {
                                             d = ev;
                                             resistance =
                                                 crate::hardware::Resistance::set(&raw, p.force)?;
+                                            meter.lock().unwrap().waiting = None;
                                             last = Instant::now();
                                             break;
                                         }
@@ -832,6 +868,18 @@ impl Bridge {
                     }
                     if let Some(dev) = v.as_mut() {
                         feedback(dev, &mut d, &mut slots, &p)?;
+                        if check.elapsed() >= Duration::from_millis(100) {
+                            check = Instant::now();
+                            let snapshot = readback(dev, &mut reader)
+                                .map(|state| (state, prev))
+                                .map_err(|e| e.to_string());
+                            if snapshot.is_err() {
+                                reader = None;
+                            }
+                            if let Ok(mut m) = meter.try_lock() {
+                                m.readback = Some(snapshot);
+                            }
+                        }
                     }
                     thread::sleep(Duration::from_millis(1));
                 }
@@ -1248,4 +1296,25 @@ fn outer_key() {
         .1,
         1u64 << 63
     );
+}
+
+#[test]
+#[ignore]
+fn independent_evdev() -> io::Result<()> {
+    for mode in [0, 1] {
+        let mut v = virtual_pad(mode)?;
+        let mut reader = None;
+        let mut prev = [i32::MIN; 19];
+        thread::sleep(Duration::from_millis(400));
+        for value in [1, 0] {
+            let mut o = [0; 19];
+            o[0] = value;
+            o[11] = value * 19000;
+            o[15] = value * 197;
+            o[17] = value;
+            send_virtual(&mut v, mode, o, &mut prev)?;
+            assert_eq!(readback(v.as_mut().unwrap(), &mut reader)?, prev);
+        }
+    }
+    Ok(())
 }

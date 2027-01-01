@@ -97,6 +97,7 @@ fn set_launch(path: PathBuf, on: bool) -> io::Result<String> {
 }
 #[derive(Default)]
 struct Slot {
+    number: usize,
     id: String,
     label: String,
     chosen: usize,
@@ -155,7 +156,8 @@ impl Slots {
                     .unwrap_or_default();
             }
         }
-        for (i, s) in self.slots.iter_mut().enumerate() {
+        for s in &mut self.slots {
+            let i = s.number;
             if s.worker.is_none() {
                 if let Some(p) = s.resume.clone() {
                     if let Ok(d) = Device::select(Some(&s.id)) {
@@ -184,7 +186,11 @@ impl Slots {
             }) else {
                 break;
             };
+            let number = (0..3)
+                .find(|&i| self.slots.iter().all(|s| s.number != i))
+                .unwrap();
             self.slots.push(Slot {
+                number,
                 label: format!(
                     "{}  {}",
                     model(d.pid).unwrap_or("Gamepad"),
@@ -201,7 +207,8 @@ impl Slots {
         if self.slots.is_empty() {
             ui.label("Connect another controller for slots 2–4.");
         }
-        for (i, s) in self.slots.iter_mut().enumerate() {
+        for s in &mut self.slots {
+            let i = s.number;
             s.chosen = s.chosen.min(bank.list.len() - 1);
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{}    {}", i + 2, s.label));
@@ -210,6 +217,9 @@ impl Slots {
                         ui.label("Reconnecting");
                     }
                     ui.label(&s.active);
+                    if let Some(t) = s.worker.as_ref().and_then(|w| w.stats.lock().ok()?.waiting) {
+                        ui.label(format!("Reserved • disconnected {t}s"));
+                    }
                     if ui.button("Stop slot").clicked() {
                         s.worker = None;
                         s.resume = None

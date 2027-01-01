@@ -3,6 +3,8 @@ use eframe::egui::*;
 use std::collections::VecDeque;
 #[derive(Default, Clone)]
 pub struct Live {
+    pub waiting: Option<u64>,
+    pub readback: Option<Result<([i32; 19], [i32; 19]), String>>,
     pub mapped: [i32; 19],
     pub gap: u64,
     pub color: Option<[u8; 3]>,
@@ -24,6 +26,7 @@ impl Live {
 }
 #[derive(Default)]
 pub struct Scope {
+    baseline: Option<[f32; 2]>,
     samples: VecDeque<(Frame, [i32; 19])>,
     rings: [[f32; 32]; 2],
     pub sim: crate::lighting::State,
@@ -66,16 +69,65 @@ impl Scope {
             }
         }
     }
+    fn offsets(&self) -> [f32; 2] {
+        std::array::from_fn(|i| {
+            self.samples
+                .iter()
+                .map(|(f, _)| f.offset(i))
+                .fold(0., f32::max)
+        })
+    }
     pub fn panel(&mut self, ui: &mut Ui, w: Option<&crate::bridge::Bridge>, mode: usize) {
         ui.horizontal_wrapped(|ui| {
             ui.heading("PadScope");
             ui.checkbox(&mut self.freeze, "Freeze trace");
+            if ui
+                .add_enabled(!self.samples.is_empty(), Button::new("Set baseline"))
+                .clicked()
+            {
+                self.baseline = Some(self.offsets());
+            }
             if ui.button("Clear samples").clicked() {
+                let baseline = self.baseline;
+                *self = Self {
+                    baseline,
+                    ..Default::default()
+                };
+            }
+            if ui.button("Reset all").clicked() {
                 *self = Self::default()
             }
         });
+        if let Some(base) = self.baseline {
+            let now = self.offsets();
+            ui.label(format!(
+                "Peak raw offset • baseline L {:.1}% R {:.1}%   current L {:.1}% R {:.1}%",
+                base[0], base[1], now[0], now[1]
+            ));
+        }
         if let Some(w) = w {
             let v = w.stats.lock().unwrap().clone();
+            if let Some(t) = v.waiting {
+                ui.label(format!(
+                    "Reserved • waiting for the same controller • {t} s"
+                ));
+            }
+            if let Some(res) = v.readback {
+                match res {
+                    Ok((actual, sent)) => {
+                        let diff = actual.iter().zip(sent).filter(|(x, y)| **x != *y).count();
+                        ui.monospace(format!(
+                            "Kernel evdev • 10 Hz   axes {:?}   triggers {:?}   {diff} differences",
+                            &actual[11..15],
+                            &actual[15..17]
+                        ));
+                        ui.small("Compared with the same output sample in device units. Game processing may differ.");
+                    }
+                    Err(e) => {
+                        ui.label(format!("Kernel readback unavailable • {e}"));
+                    }
+                }
+            }
             let mut g: Vec<_> = v.gaps.into_iter().collect();
             g.sort_unstable();
             if !g.is_empty() {
@@ -206,4 +258,26 @@ fn bounded() {
     }
     assert_eq!(s.samples.len(), 1000);
     assert_eq!(s.rings[0].iter().filter(|x| **x > 0.).count(), 1);
+}
+
+#[test]
+fn offsets_baseline() {
+    let mut scope = Scope::default();
+    scope.push(
+        Frame {
+            axis: [128; 4],
+            ..Default::default()
+        },
+        [0; 19],
+    );
+    let a = scope.offsets();
+    scope.push(
+        Frame {
+            axis: [255, 128, 128, 128],
+            ..Default::default()
+        },
+        [0; 19],
+    );
+    assert!(scope.offsets()[0] > a[0]);
+    assert_eq!(scope.offsets()[1], a[1]);
 }
