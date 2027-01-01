@@ -35,7 +35,7 @@ pub fn ds3(b: &[u8]) -> Option<Frame> {
         ..Default::default()
     })
 }
-fn dual(bt: bool, rgb: Option<[u8; 3]>, force: Option<[u8; 2]>) -> Vec<u8> {
+fn dual(bt: bool, rgb: Option<[u8; 3]>, force: Option<[u8; 2]>, start: [u8; 2]) -> Vec<u8> {
     let mut b = vec![0; if bt { 78 } else { 48 }];
     let n = if bt {
         b[..3].copy_from_slice(&[0x31, 0, 0x10]);
@@ -52,7 +52,7 @@ fn dual(bt: bool, rgb: Option<[u8; 3]>, force: Option<[u8; 2]>) -> Vec<u8> {
         b[n + 1] = 12;
         for (i, j) in [22, 11].into_iter().enumerate() {
             b[n + j] = if v[i] == 0 { 5 } else { 1 };
-            b[n + j + 1] = if v[i] == 0 { 0 } else { 35 };
+            b[n + j + 1] = if v[i] == 0 { 0 } else { start[i] };
             b[n + j + 2] = v[i].min(100);
         }
     }
@@ -63,22 +63,22 @@ fn dual(bt: bool, rgb: Option<[u8; 3]>, force: Option<[u8; 2]>) -> Vec<u8> {
     b
 }
 pub fn dual_light(bt: bool, rgb: [u8; 3]) -> Vec<u8> {
-    dual(bt, Some(rgb), None)
+    dual(bt, Some(rgb), None, [0; 2])
 }
 pub struct Resistance(File, bool);
 impl Resistance {
-    pub fn set(d: &Device, v: [u8; 2]) -> io::Result<Option<Self>> {
+    pub fn set(d: &Device, v: [u8; 2], start: [u8; 2]) -> io::Result<Option<Self>> {
         if v == [0; 2] || !matches!(d.pid, 0xce6 | 0xdf2) {
             return Ok(None);
         }
         let mut file = OpenOptions::new().write(true).open(&d.node)?;
-        file.write_all(&dual(d.bt, None, Some(v)))?;
+        file.write_all(&dual(d.bt, None, Some(v), start))?;
         Ok(Some(Self(file, d.bt)))
     }
 }
 impl Drop for Resistance {
     fn drop(&mut self) {
-        let _ = self.0.write_all(&dual(self.1, None, Some([0; 2])));
+        let _ = self.0.write_all(&dual(self.1, None, Some([0; 2]), [0; 2]));
     }
 }
 pub fn join(a: Frame, b: Frame) -> Frame {
@@ -163,7 +163,8 @@ fn packets() {
     let f = ds3(&b).unwrap();
     assert_eq!(f.buttons, 2 | (1 << 15));
     assert_eq!(f.trigger[0], 134);
-    let b = dual(true, Some([4, 5, 6]), Some([25, 70]));
+    let b = dual(true, Some([4, 5, 6]), Some([25, 70]), [42, 53]);
+    assert_eq!((b[25], b[14]), (42, 53));
     assert_eq!(&b[47..50], &[4, 5, 6]);
     assert_eq!((b[26], b[15]), (25, 70));
     assert_eq!(crc(0xa2, &b[..74]).to_le_bytes(), b[74..]);

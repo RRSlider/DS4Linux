@@ -154,6 +154,10 @@ type Contact = ((i32, i32), (i32, i32), Instant);
 pub struct Engine {
     filter: crate::precision::Filter,
     pub wheel: i32,
+    swiped: [bool; 2],
+    swipe_pulse: [Option<(usize, Instant)>; 2],
+    last_tap: Option<Instant>,
+    dragging: bool,
     scroll: Option<i32>,
     travel: i32,
     drift: [f32; 2],
@@ -340,6 +344,25 @@ impl Engine {
                 } else {
                     f.motion[1 - i] as f32 - a.bias[i] as f32
                 };
+                if a.motion.axis != 0 && a.motion.axis != i + 1 {
+                    self.smooth[i] = 0.;
+                    continue;
+                }
+                let at = a.motion.swipe_at as f32;
+                if raw.abs() >= at && !self.swiped[i] {
+                    let k = a.motion.swipe[2 * i + usize::from(raw < 0.)];
+                    if k != 17 {
+                        self.swipe_pulse[i] = Some((k, now + Duration::from_millis(90)));
+                    }
+                    self.swiped[i] = true;
+                } else if raw.abs() < at * 0.55 {
+                    self.swiped[i] = false;
+                }
+                if let Some((k, end)) = self.swipe_pulse[i] {
+                    if now < end {
+                        press(&mut o, &mut keys, k);
+                    }
+                }
                 let value =
                     raw.signum() * (raw.abs() - a.threshold as f32).max(0.) * a.speed as f32 * 0.13;
                 let value = if i == 1 {
@@ -367,7 +390,23 @@ impl Engine {
                 }
             }
         } else {
+            self.swiped = [false; 2];
+            self.swipe_pulse = [None; 2];
             self.smooth = [0.; 2]
+        }
+        if a.pointer == 3 && a.motion.drag {
+            if f.touch[1].is_some() {
+                self.dragging = false;
+                self.last_tap = None;
+            } else if f.touch[0].is_some() && self.touch_prev.is_none() {
+                self.dragging = self
+                    .last_tap
+                    .take()
+                    .is_some_and(|t| now.duration_since(t) <= Duration::from_millis(300));
+            }
+            if self.dragging && f.touch[0].is_some() {
+                press(&mut o, &mut keys, 18);
+            }
         }
         if self.finger.is_none() {
             self.excursion = 0;
@@ -392,6 +431,12 @@ impl Engine {
         } else if let Some(((x, y), (xx, yy), start)) = self.finger.take() {
             let (dx, dy) = (xx - x, yy - y);
             let age = now.duration_since(start).as_millis();
+            if a.pointer == 3 && a.motion.drag {
+                if !self.dragging && age <= 280 && self.excursion < 90 {
+                    self.last_tap = Some(now);
+                }
+                self.dragging = false;
+            }
             let key = if age <= 280 && self.excursion < 90 {
                 Some(if x < 960 { 0 } else { 1 })
             } else if age <= 650 && (dx.abs() >= 310 || dy.abs() >= 200) {
@@ -452,10 +497,24 @@ impl Engine {
         }
         if a.pointer == 3 && f.touch[1].is_none() {
             if let (Some((x, y)), Some((u, v))) = (f.touch[0], self.touch_prev) {
-                self.drift = [(x as f32 - u as f32) * 0.6, (y as f32 - v as f32) * 0.6];
+                let (dx, dy) = (x as f32 - u as f32, y as f32 - v as f32);
+                let (s, c) = (a.motion.rotation as f32).to_radians().sin_cos();
+                self.drift = if dx.hypot(dy) <= a.motion.jitter as f32 {
+                    [0.; 2]
+                } else {
+                    [dx * c - dy * s, dx * s + dy * c]
+                };
+                for (i, d) in self.drift.iter_mut().enumerate() {
+                    *d *= a.motion.touch_scale as f32
+                        * if a.motion.invert_touch[i] {
+                            -0.006
+                        } else {
+                            0.006
+                        };
+                }
             } else if f.touch[0].is_none() && a.motion.trackball {
                 for v in &mut self.drift {
-                    *v *= (-dt * 18.).exp();
+                    *v *= (-dt * a.motion.friction as f32).exp();
                 }
             } else {
                 self.drift = [0.; 2];
@@ -1405,4 +1464,37 @@ fn record_exclusive() {
     let s = r.finish(&p).unwrap();
     assert_eq!(s.steps[0].key, 3);
     assert!(s.steps[0].chord.is_empty());
+}
+
+#[test]
+fn swipe_drag() {
+    let mut p = Profile::default();
+    p.actions.gyro = true;
+    p.actions.gate = 14;
+    p.actions.motion.swipe[0] = 3;
+    p.actions.motion.axis = 1;
+    let mut e = Engine::default();
+    let t = Instant::now();
+    let mut f = Frame {
+        axis: [128; 4],
+        motion: [6000, 6000, 0, 0, 0, 0],
+        ..Default::default()
+    };
+    let v = e.process(&p, f, t);
+    assert_eq!((v[3], v[14]), (1, 0));
+    assert_eq!(e.process(&p, f, t + Duration::from_millis(120))[3], 0);
+    p.actions.pointer = 3;
+    p.actions.motion.drag = true;
+    e = Engine::default();
+    for (ms, x, held) in [
+        (0, Some(100), 0),
+        (50, None, 0),
+        (100, Some(110), 1),
+        (130, Some(160), 1),
+        (140, None, 0),
+    ] {
+        f.touch[0] = x.map(|x| (x, 50));
+        e.process(&p, f, t + Duration::from_millis(ms));
+        assert_eq!(e.keys & 1, held);
+    }
 }

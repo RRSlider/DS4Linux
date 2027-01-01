@@ -4,6 +4,17 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Motion {
     pub left: bool,
+    pub axis: usize,
+    pub swipe: [usize; 4],
+    pub swipe_at: u16,
+    pub touch_scale: u16,
+    pub friction: u8,
+    pub invert_touch: [bool; 2],
+    pub rotation: i16,
+    pub jitter: u8,
+    pub drag: bool,
+    pub enter: u16,
+    pub exit: u16,
     pub adaptive: bool,
     pub trackball: bool,
     pub steer_right: bool,
@@ -26,6 +37,17 @@ impl Default for Motion {
     fn default() -> Self {
         Self {
             left: false,
+            axis: 0,
+            swipe: [17; 4],
+            swipe_at: 4000,
+            touch_scale: 100,
+            friction: 18,
+            invert_touch: [false; 2],
+            rotation: 0,
+            jitter: 0,
+            drag: false,
+            enter: 26000,
+            exit: 18000,
             adaptive: false,
             trackball: false,
             steer_right: false,
@@ -48,7 +70,14 @@ impl Default for Motion {
 }
 impl Motion {
     pub fn valid(&self) -> bool {
-        self.pitch <= 300
+        self.axis <= 2
+            && self.swipe.iter().all(|&k| k < DEST.len())
+            && (100..=32000).contains(&self.swipe_at)
+            && self.touch_scale <= 300
+            && (1..=80).contains(&self.friction)
+            && self.enter > self.exit
+            && self.enter <= 32767
+            && self.pitch <= 300
             && self.smoothing <= 100
             && (10..=90).contains(&self.degrees)
             && (100..=20000).contains(&self.turn)
@@ -63,7 +92,12 @@ impl Motion {
     pub fn edit(&mut self, ui: &mut eframe::egui::Ui) {
         use eframe::egui::*;
         ui.collapsing("Advanced motion, steering and Flick Stick", |ui| {
-            ui.checkbox(&mut self.trackball, "Touchpad trackball momentum");
+            ui.horizontal_wrapped(|ui|{ui.label("Gyro axes");for (i,label) in ["Both","Horizontal","Vertical"].iter().enumerate(){ui.selectable_value(&mut self.axis,i,*label);}});
+ui.collapsing("Gyro swipes • active while aiming",|ui|{ui.add(Slider::new(&mut self.swipe_at,100..=32000).text("Motion threshold"));for(i,key)in self.swipe.iter_mut().enumerate(){ui.horizontal(|ui|{ui.label(["Left","Right","Up","Down"][i]);ComboBox::from_id_salt(("swipe",i)).selected_text(DEST[*key]).show_ui(ui,|ui|{for(j,n)in DEST.iter().enumerate(){ui.selectable_value(key,j,*n);}});});}});
+ui.collapsing("Touchpad mouse response",|ui|{
+ui.add(Slider::new(&mut self.touch_scale,1..=300).text("Sensitivity").suffix("%"));ui.add(Slider::new(&mut self.rotation,-180..=180).text("Rotation").suffix("°"));ui.add(Slider::new(&mut self.jitter,0..=12).text("Ignore movement up to"));ui.add(Slider::new(&mut self.friction,1..=80).text("Trackball friction"));
+ui.checkbox(&mut self.invert_touch[0],"Invert horizontal");ui.checkbox(&mut self.invert_touch[1],"Invert vertical");ui.checkbox(&mut self.drag,"Tap then touch again within 300 ms to drag");});
+ui.checkbox(&mut self.trackball, "Touchpad trackball momentum");
             ui.checkbox(&mut self.left, "Aim with left stick");
             ui.checkbox(&mut self.adaptive, "Reduce smoothing during fast turns");
             ui.checkbox(&mut self.toggle, "Toggle gyro on button press");
@@ -101,7 +135,8 @@ impl Motion {
                 &mut self.flick,
                 "Flick Stick • right stick to horizontal mouse",
             );
-            ui.add(Slider::new(&mut self.turn, 100..=20000).text("Mouse counts per turn"));
+            if self.flick{ui.add(Slider::new(&mut self.enter,1000..=32767).text("Flick entry"));self.exit=self.exit.min(self.enter-1);ui.add(Slider::new(&mut self.exit,0..=self.enter-1).text("Flick release"));if self.steering&&self.steer_right{ui.label("Right steering drives Flick Stick. Use left steering for independent control.");}}
+ui.add(Slider::new(&mut self.turn, 100..=20000).text("Mouse counts per turn"));
             ui.add(
                 Slider::new(&mut self.duration, 20..=500)
                     .text("Turn duration")
@@ -168,7 +203,7 @@ impl Flick {
         o[14] = 0;
         let radius = x.hypot(y);
         let mut move_by = 0.;
-        if radius > 26000. {
+        if radius >= m.enter as f32 {
             let angle = x.atan2(-y);
             let scale = m.turn as f32 / std::f32::consts::TAU;
             if let Some(old) = self.angle {
@@ -179,7 +214,7 @@ impl Flick {
                 self.left = m.duration as f32 / 1000.;
             }
             self.angle = Some(angle)
-        } else if radius < 18000. {
+        } else if radius <= m.exit as f32 {
             self.angle = None
         }
         if self.left > 0. {

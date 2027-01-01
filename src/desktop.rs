@@ -32,6 +32,27 @@ impl Controls {
         self.log.truncate(200);
     }
     pub fn chrome(&mut self, ctx: &Context, dev: Option<&Device>, status: &str) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Escape)) {
+            self.stop_outputs();
+        }
+        if !ctx.wants_keyboard_input() && !self.closing && self.recording.is_none() {
+            for (i, key) in [
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+                Key::Num7,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if ctx.input_mut(|x| x.consume_key(Modifiers::ALT, key)) {
+                    self.page = i;
+                }
+            }
+        }
         if self
             .emergency
             .as_ref()
@@ -166,7 +187,7 @@ impl Controls {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 21.;
+                    ui.spacing_mut().item_spacing.x = 12.;
                     for (i, name) in [
                         "Controllers",
                         "Profiles",
@@ -189,7 +210,7 @@ impl Controls {
                             .frame(false)
                             .min_size(vec2(0., 30.)),
                         );
-                        if r.clicked() {
+                        if r.clone().on_hover_text(format!("Alt+{}", i + 1)).clicked() {
                             self.page = i;
                         }
                         if selected || r.hovered() {
@@ -623,7 +644,13 @@ impl Controls {
                         for s in [
                             "1",
                             MODES[self.bank.list[idx].output_mode],
-                            if unlocked { "Stopped" } else { "Connected" },
+                            if unlocked {
+                                "Stopped"
+                            } else if dev.is_none() {
+                                "Waiting"
+                            } else {
+                                "Connected"
+                            },
                             if let Some(d) = dev {
                                 crate::pad::model(d.pid).unwrap_or("Gamepad")
                             } else {
@@ -636,6 +663,7 @@ impl Controls {
                         ui.end_row();
                     });
                 });
+                ui.label("Ctrl+Shift+Esc stops all outputs while DS4Linux has focus.");
                 ui.label("Start and Stop below control slot 1. Additional slots use a snapshot of the chosen profile.");
                 self.more.panel(ui, &self.bank, &mut self.notice);
                 if ui.button("Configure output").clicked() {

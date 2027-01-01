@@ -487,7 +487,7 @@ ui.checkbox(&mut p.persistent,"Keep Xbox / evdev slot for 30 seconds on disconne
 if p.persistent {ui.checkbox(&mut p.reserve,"Reserve until Stop instead • wait for this controller");}
 ui.checkbox(&mut p.join,"Join left and right Joy-Con (requires exactly one opposite pad)");
 ui.label("DualSense trigger resistance • experimental • zero disables");
-for i in 0..2{ui.add(Slider::new(&mut p.force[i],0..=100).text(["L2","R2"][i]));}
+for i in 0..2{ui.add(Slider::new(&mut p.force[i],0..=100).text(["L2","R2"][i]));if p.force[i]>0{ui.add(Slider::new(&mut p.onset[i],0..=255).text("Resistance starts at"));}}
 });});
 if p.output_mode==4 {ui.label("Requires wired DS4 and access to /dev/uhid. Select evdev if unavailable.");}
 if p.output_mode==1 {ui.label("If SDL games miss the virtual pad, launch the game with SDL_JOYSTICK_HIDAPI_PS4=0");}

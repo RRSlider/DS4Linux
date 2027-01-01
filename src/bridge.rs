@@ -125,6 +125,8 @@ pub struct Profile {
     pub join: bool,
     #[serde(default)]
     pub force: [u8; 2],
+    #[serde(default = "start_position")]
+    pub onset: [u8; 2],
     #[serde(default)]
     pub persistent: bool,
     #[serde(default)]
@@ -156,12 +158,16 @@ pub struct Profile {
     #[serde(default)]
     pub center: [i8; 4],
 }
+fn start_position() -> [u8; 2] {
+    [35; 2]
+}
 impl Default for Profile {
     fn default() -> Self {
         Self {
             uid: String::new(),
             join: false,
             force: [0; 2],
+            onset: start_position(),
             persistent: false,
             reserve: false,
             name: "Standard".into(),
@@ -682,7 +688,7 @@ impl Bridge {
         } else {
             None
         };
-        let mut resistance = crate::hardware::Resistance::set(&raw, p.force)?;
+        let mut resistance = crate::hardware::Resistance::set(&raw, p.force, p.onset)?;
         let mut aux = crate::aux::Output::default();
         if p.output_mode != 3 {
             aux.configure(&p)?;
@@ -729,9 +735,10 @@ impl Bridge {
                                 d.ungrab()?
                             }
                         }
-                        if next.force != p.force {
+                        if next.force != p.force || next.onset != p.onset {
                             drop(resistance.take());
-                            resistance = crate::hardware::Resistance::set(&raw, next.force)?;
+                            resistance =
+                                crate::hardware::Resistance::set(&raw, next.force, next.onset)?;
                         }
                         if next.join != p.join
                             || next.grab != p.grab
@@ -796,8 +803,9 @@ impl Bridge {
                                             }
                                             raw = new;
                                             d = ev;
-                                            resistance =
-                                                crate::hardware::Resistance::set(&raw, p.force)?;
+                                            resistance = crate::hardware::Resistance::set(
+                                                &raw, p.force, p.onset,
+                                            )?;
                                             meter.lock().unwrap().waiting = None;
                                             last = Instant::now();
                                             break;

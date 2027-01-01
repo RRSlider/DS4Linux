@@ -1,10 +1,11 @@
 use crate::pad::Frame;
 use eframe::egui::*;
 use std::collections::VecDeque;
+type Snapshot = Result<([i32; 19], [i32; 19]), String>;
 #[derive(Default, Clone)]
 pub struct Live {
     pub waiting: Option<u64>,
-    pub readback: Option<Result<([i32; 19], [i32; 19]), String>>,
+    pub readback: Option<Snapshot>,
     pub mapped: [i32; 19],
     pub gap: u64,
     pub color: Option<[u8; 3]>,

@@ -45,6 +45,7 @@ impl Output {
             .chain(p.tuning.full.iter())
             .chain(p.tuning.outer.iter())
             .chain(p.actions.motion.taps.iter())
+            .chain(p.actions.motion.swipe.iter())
             .chain(p.actions.touch.iter())
             .chain(p.actions.sequences.iter().flat_map(|s| {
                 s.steps
