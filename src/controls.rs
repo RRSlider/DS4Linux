@@ -37,7 +37,7 @@ pub struct Controls {
     active: Option<usize>,
     pub resume: Option<String>,
     axes: std::collections::VecDeque<[u8; 4]>,
-    samples: std::collections::VecDeque<[i16; 2]>,
+    samples: std::collections::VecDeque<[i16; 3]>,
     pub tab: usize,
     bank: Bank,
     saved: Bank,
@@ -143,7 +143,8 @@ impl Controls {
             self.samples.clear();
             return;
         }
-        self.samples.push_back([f.motion[1], f.motion[0]]);
+        self.samples
+            .push_back([f.motion[1], f.motion[0], f.motion[2]]);
         if self.samples.len() > 180 {
             self.samples.pop_front();
         }
@@ -164,7 +165,7 @@ impl Controls {
             })
             .then_some(avg)
     }
-    fn bias(&self) -> Option<[i16; 2]> {
+    fn bias(&self) -> Option<[i16; 3]> {
         if self.samples.len() < 180 {
             return None;
         }
@@ -176,7 +177,11 @@ impl Controls {
         }
         self.samples
             .iter()
-            .all(|s| s[0].abs_diff(avg[0]) < 40 && s[1].abs_diff(avg[1]) < 40)
+            .all(|s| {
+                s[0].abs_diff(avg[0]) < 40
+                    && s[1].abs_diff(avg[1]) < 40
+                    && s[2].abs_diff(avg[2]) < 40
+            })
             .then_some(avg)
     }
     fn current(&self) -> usize {
@@ -263,7 +268,8 @@ impl Controls {
         });
         ui.add_space(6.);
         if self.preview_enabled && dev.is_some() && matches!(self.tab, 1 | 3 | 4) {
-            let v = &self.values;
+            let mode = self.bank.list[self.current()].output_mode;
+            let v = if mode >= 2 { &[0; 19] } else { &self.values };
             let mut buttons: Vec<_> = (0..11).filter(|&i| v[i] != 0).map(|i| DEST[i]).collect();
             for (idx, value, k) in [(17, 1, 12), (17, -1, 14), (18, 1, 13), (18, -1, 11)] {
                 if v[idx] == value {
@@ -272,15 +278,24 @@ impl Controls {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(mint(), "Local preview");
-                ui.monospace(format!(
-                    "L {:4} {:4}   R {:4} {:4}   LT {:3}   RT {:3}",
-                    v[11] * 100 / 32767,
-                    v[12] * 100 / 32767,
-                    v[13] * 100 / 32767,
-                    v[14] * 100 / 32767,
-                    v[15],
-                    v[16]
-                ));
+                if mode == 3 {
+                    ui.label("Native input • mapping bypassed");
+                    return;
+                }
+                if mode == 2 {
+                    ui.label("Keyboard and mouse only");
+                }
+                if mode < 2 {
+                    ui.monospace(format!(
+                        "L {:4} {:4}   R {:4} {:4}   LT {:3}   RT {:3}",
+                        v[11] * 100 / 32767,
+                        v[12] * 100 / 32767,
+                        v[13] * 100 / 32767,
+                        v[14] * 100 / 32767,
+                        v[15],
+                        v[16]
+                    ));
+                }
                 for i in 0..crate::aux::CODES.len() {
                     if self.preview.keys & (1 << i) != 0 {
                         buttons.push(DEST[18 + i])
@@ -503,7 +518,7 @@ fn preview_resets_after_edit() {
     for _ in 0..180 {
         c.motion(f)
     }
-    assert_eq!(c.bias(), Some([0; 2]));
+    assert_eq!(c.bias(), Some([0; 3]));
     c.disconnect();
     assert_eq!(c.values, [0; 19]);
     assert!(c.bias().is_none());

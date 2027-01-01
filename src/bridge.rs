@@ -237,6 +237,9 @@ impl Profile {
             let k = i * 2 + j;
             let c = 127.5 + self.center[k] as f32;
             let d = f.axis[k] as f32 - c;
+            if d.abs() <= 0.5 {
+                return 0.;
+            }
             d / if d < 0. { c } else { 255. - c }
         })
     }
@@ -248,7 +251,7 @@ impl Profile {
                 6 | 7 => {
                     let j = i - 6;
                     let v = self.tuning.trigger(j, f.trigger[j]);
-                    if v == 255 {
+                    if v == 255 && !self.tuning.muted(i, f) {
                         b[self.tuning.full[j]] = 255
                     }
                     if matches!(dst, 15 | 16) {

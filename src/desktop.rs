@@ -350,7 +350,7 @@ impl Controls {
                         let (r, response) = ui.allocate_exact_size(vec2(36., 9.), Sense::hover());
                         ui.painter()
                             .rect_filled(r, 3., Color32::from_rgb(c[0], c[1], c[2]));
-                        response.on_hover_text("Profile light color");
+                        response.on_hover_text("Saved profile color, not live hardware state");
                     });
                 });
                 ui.add_space(6.);
@@ -409,6 +409,9 @@ impl Controls {
                     }
                 });
                 ui.label("Rules accept executable names, paths, steam:AppID or RetroArch core filenames. KWin uses the focused process only.");
+                if self.helper.is_none() {
+                    ui.label("Process fallback can keep minimized games active. Stop output before typing elsewhere.");
+                }
                 ui.label("Enter executable names separated by commas. Focused X11 games take priority, then the first running match.");
                 ui.label("Choose a fallback on Controllers. Stop output to edit rules.");
                 ui.add_space(10.);

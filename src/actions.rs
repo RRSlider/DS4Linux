@@ -34,6 +34,8 @@ pub struct Actions {
     pub speed: u16,
     pub threshold: u16,
     pub invert: bool,
+    #[serde(default)]
+    pub roll_bias: i16,
     pub bias: [i16; 2],
     pub touch: [usize; 6],
     pub sequences: Vec<Sequence>,
@@ -49,6 +51,7 @@ impl Default for Actions {
             speed: 100,
             threshold: 24,
             invert: false,
+            roll_bias: 0,
             bias: [0; 2],
             touch: [17; 6],
             sequences: vec![],
@@ -205,7 +208,7 @@ impl Engine {
         let dt = self.time.replace(now).map_or(0.004, |t| {
             now.duration_since(t).as_secs_f32().clamp(0.001, 0.05)
         });
-        self.fraction[0] += self.flick.update(&a.motion, f, &mut o, dt);
+        let turn = self.flick.update(&a.motion, f, &mut o, dt);
         if !f.basic
             && a.gyro
             && (a.gate == 14
@@ -217,7 +220,7 @@ impl Engine {
         {
             for i in 0..2 {
                 let raw = if i == 0 && a.motion.roll {
-                    f.motion[2] as f32
+                    f.motion[2] as f32 - a.roll_bias as f32
                 } else {
                     f.motion[1 - i] as f32 - a.bias[i] as f32
                 };
@@ -317,12 +320,10 @@ impl Engine {
             self.touch_prev = None
         }
         for i in 0..2 {
-            self.delta[i] = (self.fraction[i] as i32).clamp(-150, 150);
-            self.fraction[i] = if a.motion.flick {
-                self.fraction[i] - self.delta[i] as f32
-            } else {
-                self.fraction[i].fract()
-            };
+            let raw = self.fraction[i];
+            let combined = raw.fract() + if i == 0 { turn } else { 0. };
+            self.delta[i] = (raw as i32).clamp(-150, 150) + combined.trunc() as i32;
+            self.fraction[i] = combined.fract();
         }
         self.keys = keys;
         o
@@ -331,7 +332,7 @@ impl Engine {
 pub fn editor(
     ui: &mut eframe::egui::Ui,
     a: &mut Actions,
-    calibration: Option<[i16; 2]>,
+    calibration: Option<[i16; 3]>,
     macros: bool,
 ) {
     use eframe::egui::*;
@@ -374,12 +375,18 @@ pub fn editor(
                 .add_enabled(calibration.is_some(), Button::new("Use stationary sample"))
                 .clicked()
             {
-                a.bias = calibration.unwrap()
+                let [y, p, r] = calibration.unwrap();
+                a.bias = [y, p];
+                a.roll_bias = r
             }
             if ui.button("Reset bias").clicked() {
+                a.roll_bias = 0;
                 a.bias = [0; 2]
             }
-            ui.label(format!("Yaw {}    Pitch {}", a.bias[0], a.bias[1]));
+            ui.label(format!(
+                "Yaw {}    Pitch {}    Roll {}",
+                a.bias[0], a.bias[1], a.roll_bias
+            ));
         });
         ui.label("Leave the pad still for one second before sampling. Save all to keep the bias.");
         ui.separator();
@@ -771,7 +778,7 @@ impl Recorder {
                     .iter()
                     .any(|n| f.buttons & (1 << (14 + n)) != 0)
             };
-            let key = p.map[i];
+            let key = p.tuning.bindings(p, f)[i];
             if down && key != 17 && !next.contains(&key) {
                 next.push(key)
             }
@@ -885,4 +892,88 @@ fn regression07() {
         f.touch[0] = x.map(|x| (x, 100));
         assert_eq!(e.process(&p, f, t)[0], 0)
     }
+}
+#[test]
+fn neutral_modifier_roll_flick() {
+    let mut p = Profile::default();
+    let idle = Frame {
+        axis: [128; 4],
+        ..Default::default()
+    };
+    let t = Instant::now();
+    p.zone = [0; 2];
+    p.tuning.anti = [25; 2];
+    for n in [127, 128] {
+        assert_eq!(
+            p.output(Frame {
+                axis: [n; 4],
+                ..idle
+            })[11..15],
+            [0; 4]
+        );
+    }
+    p.tuning.shift = 6;
+    p.tuning.full[0] = 3;
+    assert_eq!(
+        p.output(Frame {
+            trigger: [255, 0],
+            buttons: 64,
+            ..idle
+        })[3],
+        0
+    );
+    p.tuning.shift = 4;
+    p.tuning.layer[1] = 3;
+    let mut r = Recorder::default();
+    r.feed(
+        &p,
+        Frame {
+            buttons: 18,
+            ..idle
+        },
+        t,
+    );
+    let seq = r.finish(&p).unwrap();
+    assert_eq!(seq.steps[0].key, 3);
+    assert!(seq.steps[0].chord.is_empty());
+    p = Profile::default();
+    p.actions.motion.roll = true;
+    p.actions.roll_bias = 50;
+    p.actions.gyro = true;
+    p.actions.gate = 14;
+    let mut e = Engine::default();
+    assert_eq!(
+        e.process(
+            &p,
+            Frame {
+                motion: [0, 0, 50, 0, 0, 0],
+                ..idle
+            },
+            t
+        )[13],
+        0
+    );
+    p.actions.motion.flick = true;
+    p.actions.motion.turn = 20000;
+    p.actions.motion.duration = 20;
+    let mut total = 0;
+    for i in 0..10 {
+        e.process(
+            &p,
+            if i < 5 {
+                Frame {
+                    axis: [128, 128, 128, 255],
+                    ..idle
+                }
+            } else {
+                idle
+            },
+            t + Duration::from_millis(4 * (i + 1)),
+        );
+        total += e.delta[0];
+        if i >= 5 {
+            assert_eq!(e.delta[0], 0)
+        }
+    }
+    assert!((total.abs() - 10000).abs() < 30);
 }

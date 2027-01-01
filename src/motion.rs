@@ -52,7 +52,7 @@ impl Motion {
         use eframe::egui::*;
         ui.collapsing("Advanced motion, steering and Flick Stick", |ui| {
             ui.checkbox(&mut self.toggle, "Toggle gyro on button press");
-            ui.checkbox(&mut self.roll, "Use roll instead of yaw (zero bias)");
+            ui.checkbox(&mut self.roll, "Use roll instead of yaw");
             ui.add(
                 Slider::new(&mut self.pitch, 0..=300)
                     .text("Vertical scale")

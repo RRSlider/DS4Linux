@@ -75,6 +75,9 @@ impl Tuning {
         let a = self.anti[i] as f32 / 100.;
         a + (1. - a) * y
     }
+    pub fn muted(&self, i: usize, f: Frame) -> bool {
+        self.shift == i && i < 14 && f.buttons & (1 << i) != 0 && self.layer[i] >= DEST.len()
+    }
     pub fn bindings(&self, p: &Profile, f: Frame) -> [usize; 18] {
         let mut map = p.map;
         if self.shift < 14 && f.buttons & (1 << self.shift) != 0 {
