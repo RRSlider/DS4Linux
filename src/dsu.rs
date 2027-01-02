@@ -179,6 +179,7 @@ impl Stream {
     pub fn start(d: &Device) -> io::Result<Self> {
         Self::open(d, 26760, false, false)
     }
+    #[cfg(test)]
     pub fn open(d: &Device, port: u16, all: bool, windows: bool) -> io::Result<Self> {
         let mut inputs = vec![Device::select(Some(&d.identity))?];
         while all && inputs.len() < 4 {
@@ -187,28 +188,66 @@ impl Stream {
             };
             inputs.push(d)
         }
+        Self::ordered(
+            d,
+            port,
+            all,
+            windows,
+            std::array::from_fn(|i| inputs.get(i + 1).map(|d| d.identity.clone())),
+        )
+    }
+    pub fn ordered(
+        d: &Device,
+        port: u16,
+        all: bool,
+        windows: bool,
+        order: [Option<String>; 3],
+    ) -> io::Result<Self> {
+        let mut ids = vec![Some(d.identity.clone())];
+        if all {
+            ids.extend(order);
+        }
+        let mut inputs = vec![Some(Device::select(Some(&d.identity))?)];
+        for id in &ids[1..] {
+            inputs.push(id.as_deref().and_then(|id| Device::select(Some(id)).ok()));
+        }
         let mut server = Server::new(port)?;
-        let pads = inputs.iter().map(|d| d.bt).collect::<Vec<_>>();
         let (stop, rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             let start = Instant::now();
+            let mut retry = start;
             let mut counts = [0u32; 4];
-            let mut online = [true; 4];
+            let mut pads = vec![false; ids.len()];
+            let mut online = [false; 4];
             while let Err(mpsc::TryRecvError::Empty) = rx.try_recv() {
+                let now = Instant::now();
+                for (i, src) in inputs.iter_mut().enumerate() {
+                    if src.is_none() && now >= retry {
+                        *src = ids[i]
+                            .as_deref()
+                            .and_then(|id| Device::select(Some(id)).ok());
+                    }
+                    online[i] = src.is_some();
+                    pads[i] = src.as_ref().is_some_and(|d| d.bt);
+                }
+                if now >= retry {
+                    retry = now + Duration::from_secs(1);
+                }
                 server.receive(&pads, &online);
                 let mut busy = false;
                 for (i, src) in inputs.iter_mut().enumerate() {
                     if !online[i] {
                         continue;
                     }
-                    match src.next() {
+                    let Some(device) = src.as_mut() else { continue };
+                    match device.next() {
                         Ok(Some(f)) => {
                             busy = true;
                             counts[i] = counts[i].wrapping_add(1);
                             if server.clients.iter().any(|(_, k, _)| *k == i) {
                                 let mut packet = data(
                                     f,
-                                    src.bt,
+                                    device.bt,
                                     counts[i],
                                     start.elapsed().as_micros() as u64,
                                     windows,
@@ -226,9 +265,7 @@ impl Stream {
                         Ok(None) => {}
                         Err(_) => {
                             online[i] = false;
-                            if !online[..pads.len()].contains(&true) {
-                                return;
-                            }
+                            *src = None;
                         }
                     }
                 }
@@ -245,8 +282,8 @@ impl Stream {
                         }; 5];
                         fds[0].fd = server.sock.as_raw_fd();
                         for (i, src) in inputs.iter().enumerate() {
-                            if online[i] {
-                                fds[i + 1].fd = src.input_fd();
+                            if let Some(device) = src {
+                                fds[i + 1].fd = device.input_fd();
                             }
                         }
                         // The socket and HID handles stay alive through this bounded wait.

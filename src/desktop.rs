@@ -702,11 +702,12 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
                         )
                         .clicked()
                     {
-                        match crate::dsu::Stream::open(
+                        match crate::dsu::Stream::ordered(
                             dev.unwrap(),
                             self.port,
                             self.dsu_all,
                             self.prefs.dsu_windows,
+                            self.more.order(),
                         ) {
                             Ok(s) => self.dsu = Some(s),
                             Err(e) => self.notice = e.to_string(),
@@ -756,7 +757,8 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
                 });
                 ui.label("Start and Stop below control slot 1. Additional slots use a snapshot of the chosen profile.");
                 ui.add_enabled_ui(!self.prefs.monitor, |ui| {
-                    self.more.panel(ui, &self.bank, &mut self.notice)
+                    self.more
+                        .panel(ui, &self.bank, &mut self.notice, self.dsu.is_some())
                 });
                 if ui.button("Configure output").clicked() {
                     self.page = 1;

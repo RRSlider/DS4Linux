@@ -122,6 +122,7 @@ struct Slot {
     id: String,
     label: String,
     chosen: usize,
+    key: String,
     auto: bool,
     resume: Option<Bank>,
     worker: Option<Bridge>,
@@ -233,14 +234,25 @@ impl Slots {
             })
         }
     }
-    pub fn panel(&mut self, ui: &mut Ui, bank: &Bank, notice: &mut String) {
+    pub fn order(&self) -> [Option<String>; 3] {
+        std::array::from_fn(|i| {
+            self.slots
+                .iter()
+                .find(|s| s.number == i)
+                .map(|s| s.id.clone())
+        })
+    }
+    pub fn panel(&mut self, ui: &mut Ui, bank: &Bank, notice: &mut String, streaming: bool) {
         ui.separator();
         ui.strong("Additional controllers");
         if self.slots.is_empty() {
             ui.label("Connect another controller for slots 2–4.");
         }
         self.slots.sort_by_key(|s| s.number);
-        if self.slots.len() > 1 && self.active() == 0 {
+        if streaming {
+            ui.label("Stop DSU to change player order.");
+        }
+        if !streaming && self.slots.len() > 1 && self.active() == 0 {
             ui.label(
                 "Order for this session. Start slots in order for games that use connection order.",
             );
@@ -261,7 +273,10 @@ impl Slots {
         ui.label("Secondary shortcuts support gyro toggle and Stop all. Battery, profile and pulse shortcuts use player 1 only.");
         for s in &mut self.slots {
             let i = s.number;
-            s.chosen = s.chosen.min(bank.list.len() - 1);
+            let present = s.resolve(bank);
+            if !present {
+                ui.label("Profile removed or ambiguous. Choose a profile again.");
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{}    {}", i + 2, s.label));
                 if s.resume.is_some() {
@@ -269,6 +284,41 @@ impl Slots {
                         ui.label("Reconnecting");
                     }
                     ui.label(&s.active);
+                    if let Some(w) = &s.worker {
+                        let live = w.stats.lock().unwrap();
+                        ui.label(format!(
+                            "{} reports • {:.2} ms gap",
+                            live.n,
+                            live.gap as f64 / 1000.
+                        ));
+                        #[cfg(windows)]
+                        if let Some(e) = &live.error {
+                            ui.label(e);
+                        }
+                    }
+                    if present {
+                        let latest = s.snapshot(bank);
+                        if s.resume.as_ref() != Some(&latest) {
+                            ui.label("Profile changes pending");
+                            if !s.auto
+                                && ui
+                                    .add_enabled(
+                                        bank.conflict().is_none(),
+                                        Button::new("Apply changes"),
+                                    )
+                                    .clicked()
+                                && s.worker
+                                    .as_ref()
+                                    .is_some_and(|w| w.changes.send(latest.list[0].clone()).is_ok())
+                            {
+                                s.active = latest.list[0].name.clone();
+                                s.resume = Some(latest);
+                            }
+                            if s.auto {
+                                ui.label("Restart slot to reload game rules.");
+                            }
+                        }
+                    }
                     #[cfg(not(windows))]
                     if let Some(w) = &s.worker {
                         let mut state = w.stats.lock().unwrap();
@@ -294,30 +344,27 @@ impl Slots {
                 } else {
                     ui.checkbox(&mut s.auto, "Follow game rules");
                     ComboBox::from_id_salt(("slot", i))
-                        .selected_text(&bank.list[s.chosen].name)
+                        .selected_text(if present {
+                            bank.list[s.chosen].name.as_str()
+                        } else {
+                            "Choose…"
+                        })
                         .show_ui(ui, |ui| {
                             for (j, p) in bank.list.iter().enumerate() {
-                                ui.selectable_value(&mut s.chosen, j, &p.name);
+                                if ui.selectable_value(&mut s.chosen, j, &p.name).clicked() {
+                                    s.key = p.link_key();
+                                }
                             }
                         });
                     if ui
-                        .add_enabled(bank.conflict().is_none(), Button::new("Start slot"))
+                        .add_enabled(
+                            present && bank.conflict().is_none(),
+                            Button::new("Start slot"),
+                        )
                         .clicked()
                     {
                         let p = bank.list[s.chosen].clone();
-                        let snapshot = if s.auto {
-                            Bank {
-                                index: s.chosen,
-                                list: bank.list.clone(),
-                            }
-                        } else {
-                            let mut fixed = p.clone();
-                            fixed.actions.game.clear();
-                            Bank {
-                                index: 0,
-                                list: vec![fixed],
-                            }
-                        };
+                        let snapshot = s.snapshot(bank);
                         match Device::select(Some(&s.id))
                             .and_then(|d| Bridge::configured_slot(&d, &snapshot, i + 1))
                         {
@@ -357,4 +404,69 @@ fn login_entry() {
     assert!(fs::read_to_string(&p).unwrap().contains("Exec="));
     set_launch(p.clone(), false).unwrap();
     assert!(!p.exists());
+}
+
+impl Slot {
+    fn resolve(&mut self, b: &Bank) -> bool {
+        if self.key.is_empty() {
+            self.key = b.list[0].link_key();
+        }
+        let mut found = b
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.link_key() == self.key);
+        if let Some((i, _)) = found.next() {
+            self.chosen = i;
+            found.next().is_none()
+        } else {
+            false
+        }
+    }
+    fn snapshot(&self, b: &Bank) -> Bank {
+        if self.auto {
+            return Bank {
+                index: self.chosen,
+                list: b.list.clone(),
+            };
+        }
+        let mut p = b.list[self.chosen].clone();
+        p.actions.game.clear();
+        Bank {
+            index: 0,
+            list: vec![p],
+        }
+    }
+}
+#[test]
+fn stable_slots() {
+    let mut b = Bank {
+        index: 0,
+        list: vec![Default::default(), Default::default()],
+    };
+    b.list[0].uid = "one".into();
+    b.list[1].uid = "two".into();
+    let mut s = Slot::default();
+    assert!(s.resolve(&b));
+    b.list.swap(0, 1);
+    assert!(s.resolve(&b));
+    assert_eq!(s.chosen, 1);
+    b.list.pop();
+    assert!(!s.resolve(&b));
+    let slots = Slots {
+        slots: vec![
+            Slot {
+                number: 2,
+                id: "b".into(),
+                ..Default::default()
+            },
+            Slot {
+                number: 0,
+                id: "a".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(slots.order(), [Some("a".into()), None, Some("b".into())]);
 }
