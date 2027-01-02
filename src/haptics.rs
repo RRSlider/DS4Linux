@@ -73,6 +73,7 @@ struct Voice {
     amp: [f32; 2],
     delay: u32,
     len: u32,
+    period: u32,
     pos: u32,
 }
 type Voices = [Voice; 10];
@@ -88,8 +89,9 @@ fn render(voices: &mut Voices, style: usize, buf: &mut [i16; BLOCK * 4]) {
             if v.pos == v.len {
                 break;
             }
-            let t = v.pos as f32 / RATE as f32;
-            let edge = (v.pos.min(v.len - v.pos) as f32 / 192.).min(1.);
+            let pos = v.pos % v.period.max(1);
+            let t = pos as f32 / RATE as f32;
+            let edge = (pos.min(v.period - pos).min(v.len - v.pos) as f32 / 192.).min(1.);
             let env = edge
                 * if style == 1 {
                     0.35 + 0.65 * (-t * 34.).exp()
@@ -183,11 +185,15 @@ impl Stream {
         })
     }
     pub fn play(&self, id: usize, levels: [f32; 2], delay: u16, ms: u32) {
+        self.repeat(id, levels, delay, ms, 1);
+    }
+    pub fn repeat(&self, id: usize, levels: [f32; 2], delay: u16, ms: u32, count: u32) {
         self.voices.lock().unwrap()[id] = Voice {
             amp: levels.map(|x| x * self.strength),
             pos: 0,
             delay: u32::from(delay) * 48,
-            len: ms.min(5000) * 48,
+            period: ms.min(5000) * 48,
+            len: ms.saturating_mul(count).min(5000) * 48,
         };
     }
     pub fn stop(&self, id: usize) {
@@ -243,6 +249,7 @@ fn output_layout() {
             pos: 0,
             delay: 32,
             len: 300,
+            period: 300,
         }; 10];
         let mut buf = [1; BLOCK * 4];
         render(&mut v, style, &mut buf);
@@ -315,4 +322,26 @@ fn actuator_pcm() -> io::Result<()> {
     drop(w);
     drop(open(n).map_err(io::Error::other)?);
     Ok(())
+}
+
+#[test]
+fn repeated_hits_restart_after_initial_delay() {
+    let mut vs = [Voice::default(); 10];
+    vs[0] = Voice {
+        amp: [0.8, 0.6],
+        delay: 1920,
+        pos: 0,
+        period: 3840,
+        len: 7680,
+    };
+    let mut all = Vec::new();
+    for _ in 0..51 {
+        let mut b = [0; BLOCK * 4];
+        render(&mut vs, 1, &mut b);
+        all.extend(b);
+    }
+    assert!(all[..7680].iter().all(|x| *x == 0));
+    assert_eq!(all[7680..23040], all[23040..38400]);
+    assert!(all[7680..23040].iter().any(|x| *x != 0));
+    assert!(all[38400..].iter().all(|x| *x == 0));
 }

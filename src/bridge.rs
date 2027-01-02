@@ -310,6 +310,23 @@ impl Bank {
     pub fn checked(mut b: Self) -> io::Result<Self> {
         for p in &mut b.list {
             p.tuning.upgrade();
+            // Before 4.0, omitted temporary-profile timers deserialized as zero.
+            if p.actions.seconds == 0 && p.actions.temporary.is_empty() {
+                p.actions.seconds = 10;
+            }
+            for (field, value, min, max) in [
+                ("cutoff", p.cutoff, 0, 5000),
+                ("actions.hold_ms", p.actions.hold_ms, 100, 2000),
+                ("actions.double_ms", p.actions.double_ms, 100, 800),
+                ("actions.seconds", p.actions.seconds, 1, 600),
+            ] {
+                if !(min..=max).contains(&value) {
+                    return Err(io::Error::other(format!(
+                        "{} / {field} = {value}, expected {min}–{max}",
+                        p.name
+                    )));
+                }
+            }
         }
         if b.index >= b.list.len()
             || b.list.iter().any(|p| {
@@ -331,6 +348,7 @@ impl Bank {
         Ok(b)
     }
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        Self::checked(self.clone())?;
         if let Some(msg) = self.conflict() {
             return Err(io::Error::other(msg));
         }
@@ -715,13 +733,14 @@ fn play_wave(w: &crate::haptics::Stream, i: usize, data: FFEffectData, count: i3
         let ms = if data.replay.length == 0 {
             5000
         } else {
-            u32::from(data.replay.length).saturating_mul(count as u32)
+            u32::from(data.replay.length)
         };
-        w.play(
+        w.repeat(
             i,
             [strong_magnitude, weak_magnitude].map(|n| n as f32 / 65535.),
             data.replay.delay,
             ms,
+            count.max(1) as u32,
         );
     }
 }
@@ -1002,6 +1021,8 @@ impl Bridge {
                         if let Ok(mut m) = meter.lock() {
                             m.mapped = [0; 19];
                             m.gyro = None;
+                            m.error = None;
+                            m.audio_error = None;
                             m.waveform = false;
                             m.test_wave = None;
                             m.readback = None;
@@ -1042,6 +1063,8 @@ impl Bridge {
                                     if let Ok(mut m) = meter.try_lock() {
                                         m.waiting = Some(wait.elapsed().as_secs());
                                         m.gyro = None;
+                                        m.error = None;
+                                        m.audio_error = None;
                                         m.waveform = false;
                                         m.test_wave = None;
                                         m.color = None;
@@ -1096,7 +1119,8 @@ impl Bridge {
                         if let Ok(mut m) = meter.try_lock() {
                             m.add(gap.as_micros() as u64);
                             m.color = lights.last();
-                            m.error = lights.error.clone().or_else(|| haptic.error.clone());
+                            m.error.clone_from(&lights.error);
+                            m.audio_error.clone_from(&haptic.error);
                             m.waveform = haptic.stream.is_some();
                             if let (Some(w), Some(g)) = (&haptic.stream, m.test_wave.take()) {
                                 w.play(9, g.map(|x| x as f32 / 100.), 0, 300);
@@ -1331,7 +1355,9 @@ mod tests {
         b.save(&file).unwrap();
         assert_eq!(Bank::load(&file).unwrap().list, b.list);
         b.list[1].map[0] = 123;
-        b.save(&file).unwrap();
+        assert!(b.save(&file).is_err());
+        assert_ne!(Bank::load(&file).unwrap().list[1].map[0], 123);
+        fs::write(&file, serde_json::to_vec(&b).unwrap()).unwrap();
         assert!(Bank::load(&file).is_err());
         fs::remove_file(file).unwrap();
         fs::remove_dir(tmp).unwrap();
@@ -1939,4 +1965,38 @@ fn game_waveform() -> io::Result<()> {
     assert!(worker.stats.lock().unwrap().waveform);
     drop(fx);
     worker.end()
+}
+
+#[test]
+fn timing_limits() {
+    let original: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/legacy-1.4.1.json")).unwrap();
+    for (key, n) in [
+        ("hold_ms", 0),
+        ("double_ms", 5000),
+        ("seconds", 65535),
+        ("cutoff", 60000),
+        ("texture", 3),
+        ("waveform", 101),
+    ] {
+        let mut doc = original.clone();
+        let p = &mut doc["list"][0];
+        if matches!(key, "seconds" | "hold_ms" | "double_ms") {
+            p["actions"][key] = n.into()
+        } else {
+            p[key] = n.into()
+        }
+        assert!(
+            Bank::checked(serde_json::from_value(doc).unwrap()).is_err(),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        Bank::checked(serde_json::from_value(original).unwrap())
+            .unwrap()
+            .list[0]
+            .actions
+            .seconds,
+        10
+    );
 }

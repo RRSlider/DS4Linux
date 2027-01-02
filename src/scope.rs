@@ -11,6 +11,7 @@ pub struct Live {
     pub gyro: Option<bool>,
     pub color: Option<[u8; 3]>,
     pub error: Option<String>,
+    pub audio_error: Option<String>,
     #[cfg(not(windows))]
     pub waveform: bool,
     #[cfg(not(windows))]
@@ -136,6 +137,9 @@ ui.label(&self.message);});
             #[cfg(not(windows))]
             if v.waveform {
                 ui.label("USB waveform haptics active");
+            }
+            if let Some(e) = &v.audio_error {
+                ui.label(e);
             }
             if let Some(error) = &v.error {
                 ui.label(error);

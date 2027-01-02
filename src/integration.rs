@@ -271,14 +271,16 @@ impl Slots {
                     ui.label(&s.active);
                     #[cfg(not(windows))]
                     if let Some(w) = &s.worker {
-                        let state = w.stats.lock().unwrap();
+                        let mut state = w.stats.lock().unwrap();
                         if state.waveform {
                             ui.label("USB haptics");
                             if ui.button("Test 300 ms").clicked() {
-                                drop(state);
-                                w.preview_wave([45, 45]);
+                                state.test_wave = Some([45, 45]);
                             }
-                        } else if let Some(e) = &state.error {
+                        } else if let Some(e) = &state.audio_error {
+                            ui.label(e);
+                        }
+                        if let Some(e) = &state.error {
                             ui.label(e);
                         }
                     }

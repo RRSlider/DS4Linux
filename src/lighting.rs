@@ -217,8 +217,8 @@ impl Driver {
         if cfg.stall > 0 && gap.as_millis() > cfg.stall as u128 {
             self.lag = Some(now + Duration::from_millis(450))
         }
-        if (action == self.state.action && self.next.is_some_and(|n| now < n))
-            || self.error.is_some()
+        if (action == self.state.action || self.error.is_some())
+            && self.next.is_some_and(|n| now < n)
         {
             return;
         }
@@ -254,8 +254,16 @@ impl Driver {
                 self.light.as_mut().unwrap().set(c)
             })();
             match result {
-                Ok(()) => self.last = next,
-                Err(e) => self.error = Some(e.to_string()),
+                Ok(()) => {
+                    self.error = None;
+                    self.last = next
+                }
+                Err(e) => {
+                    self.error = Some(format!("Light bar: {e}"));
+                    self.last = None;
+                    self.light = None;
+                    self.next = Some(now + Duration::from_secs(5));
+                }
             }
         }
     }
