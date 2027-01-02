@@ -32,6 +32,7 @@ pub struct Controls {
     measured: f32,
     latest: crate::pad::Frame,
     filter: String,
+    pending_pack: Vec<Profile>,
     import_notes: String,
     steam_status: String,
     snapshot: Option<editor::Backup>,
@@ -137,6 +138,7 @@ impl Default for Controls {
                 ..Default::default()
             },
             filter: String::new(),
+            pending_pack: vec![],
             import_notes: String::new(),
             steam_status: String::new(),
             snapshot: None,
@@ -421,7 +423,7 @@ impl Controls {
             self.stop_outputs();
         }
         if !self.import_notes.is_empty() {
-            Window::new("Windows profile import").default_width(470.).show(ui.ctx(),|ui|{
+            Window::new("Profile inspection").default_width(470.).show(ui.ctx(),|ui|{
 ui.label("Review imported values before starting. Check keyboard bindings and macros. Only balanced supported key sequences with waits are translated. Program launches are ignored.");
 ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes);});if ui.button("Close report").clicked(){self.import_notes.clear();}});
         }

@@ -194,13 +194,30 @@ impl Controls {
             }
             ui.collapsing("Import / export", |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(
+                    if ui.add(
                         TextEdit::singleline(&mut self.filename)
                             .desired_width(355.)
                             .hint_text("Absolute .json or .xml path"),
-                    );
+                    ).changed(){self.pending_pack.clear();}
                     let path = Path::new(&self.filename);
-                    if ui.button("Share tuning").on_hover_text("Save just stick and trigger settings to a new file").clicked(){
+                    if ui.button("Share layout").on_hover_text("Includes bindings and macros. Excludes device links, calibration, hardware effects and game rules.").clicked(){
+ self.notice=share(path,&bank.list[bank.index]).map(|_|"Saved a portable layout".into()).unwrap_or_else(|e|e.to_string());
+ }
+ if ui.button("Inspect file").clicked(){
+ self.pending_pack.clear();
+ match inspect(path,&bank.list[bank.index]){
+ Ok((items,note))=>{self.pending_pack=items;self.import_notes=note;self.notice="Review the inspection report before importing.".into();}
+ Err(e)=>self.notice=e.to_string()
+ }
+ }
+ if !self.pending_pack.is_empty(){
+ ui.label(format!("{} reviewed drafts • includes mappings and possible macros",self.pending_pack.len()));
+ if ui.button("Append reviewed drafts as Native").clicked(){
+ bank.index=bank.list.len();bank.list.append(&mut self.pending_pack);self.notice="Added inactive drafts. Review each mapping and select output before saving.".into();
+ }
+ if ui.button("Discard drafts").clicked(){self.pending_pack.clear();}
+ }
+ if ui.button("Share tuning").on_hover_text("Save just stick and trigger settings to a new file").clicked(){
  let b=Bank{index:0,list:vec![tuning_only(&bank.list[bank.index])]};
  self.notice=export_profile(path,&b).map(|_|"Tuning saved without bindings or device settings".into()).unwrap_or_else(|e|e.to_string());
  }
@@ -833,4 +850,155 @@ fn restore_recovery_and_rollback() -> io::Result<()> {
         assert!(Backup::read(&backup.path())?.bank == old);
     }
     fs::remove_dir_all(root)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayoutFile {
+    ds4linux_layout: u16,
+    profile: Profile,
+}
+fn portable(mut p: Profile) -> Profile {
+    p.uid.clear();
+    p.actions.game.clear();
+    p.actions.temporary.clear();
+    p.actions.player = 0;
+    p.actions.foreground = false;
+    p.center = [0; 4];
+    p.actions.bias = [0; 2];
+    p.actions.roll_bias = 0;
+    p.output_mode = 3;
+    p.force = [0; 2];
+    p.waveform = 0;
+    p.tactile = false;
+    p.grab = false;
+    p.join = false;
+    p.persistent = false;
+    p.reserve = false;
+    p.lighting = Default::default();
+    p.gain = [0; 2];
+    p.native_click = false;
+    for s in &mut p.actions.sequences {
+        for step in &mut s.steps {
+            step.rumble = [0; 2];
+            step.led = None;
+        }
+    }
+    p
+}
+fn share(path: &Path, p: &Profile) -> io::Result<()> {
+    let profile = portable(p.clone());
+    let b = Bank::checked(Bank {
+        list: vec![profile.clone()],
+        index: 0,
+    })?;
+    let bytes = serde_json::to_vec_pretty(&LayoutFile {
+        ds4linux_layout: 1,
+        profile,
+    })?;
+    if b.conflict().is_some() || bytes.len() as u64 > LIMIT {
+        return Err(io::Error::other(
+            "Check profile conflicts and 4 MB size limit",
+        ));
+    }
+    write_new(path, &bytes)
+}
+fn inspect(path: &Path, current: &Profile) -> io::Result<(Vec<Profile>, String)> {
+    if !path.is_absolute() || !path.is_file() || path.metadata()?.len() > LIMIT {
+        return Err(io::Error::other(
+            "Choose an absolute profile path up to 4 MB",
+        ));
+    }
+    let mut report = String::from(
+        "Review bindings before using a mapped output. Imported drafts start in Native mode.\n",
+    );
+    let bank = if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
+    {
+        let (p, notes) = crate::migrate::load(path)?;
+        report.push_str(&notes);
+        Bank {
+            index: 0,
+            list: vec![p],
+        }
+    } else {
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+        if json.get("ds4linux_layout").is_some() {
+            let file: LayoutFile = serde_json::from_value(json)?;
+            if file.ds4linux_layout != 1 {
+                return Err(io::Error::other("Unsupported layout version"));
+            }
+            Bank {
+                index: 0,
+                list: vec![file.profile],
+            }
+        } else {
+            serde_json::from_value(json)?
+        }
+    };
+    let b = Bank::checked(bank)?;
+    if let Some(e) = b.conflict() {
+        return Err(io::Error::other(e));
+    }
+    let base = serde_json::to_value(current)?;
+    let mut drafts = vec![];
+    for p in b.list {
+        let mut p = portable(p);
+        let value = serde_json::to_value(&p)?;
+        let changes = value
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, v)| base[*k] != **v)
+            .map(|(k, _)| k.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        report.push_str(&format!(
+            "\n{} • {} macros\nChanged fields compared with {} — {}\n",
+            p.name,
+            p.actions.sequences.len(),
+            current.name,
+            changes
+        ));
+        for (i, k) in p.map.iter().enumerate() {
+            if current.map[i] != *k {
+                report.push_str(&format!(
+                    "{} — {} → {}\n",
+                    crate::bridge::SRC[i],
+                    crate::bridge::DEST[current.map[i]],
+                    crate::bridge::DEST[*k]
+                ));
+            }
+        }
+        p.name = format!("{} (draft)", p.name);
+        p.ensure_id();
+        drafts.push(p);
+    }
+    Ok((drafts, report))
+}
+#[test]
+fn share_review() {
+    let p = Profile {
+        uid: "secret".into(),
+        force: [30, 30],
+        waveform: 40,
+        center: [2; 4],
+        ..Default::default()
+    };
+    let path = std::env::temp_dir().join(format!("ds4linux-share-{}.json", std::process::id()));
+    share(&path, &p).unwrap();
+    assert!(share(&path, &p).is_err());
+    let (profiles, _) = inspect(&path, &p).unwrap();
+    let q = &profiles[0];
+    assert_ne!(q.uid, p.uid);
+    assert_eq!(
+        (q.output_mode, q.waveform, q.force, q.center),
+        (3, 0, [0; 2], [0; 4])
+    );
+    let s = fs::read_to_string(&path).unwrap();
+    assert!(!s.contains("secret"));
+    fs::write(&path, s.replace("layout\": 1", "layout\": 2")).unwrap();
+    assert!(inspect(&path, &p).is_err());
+    fs::remove_file(path).unwrap();
 }
