@@ -630,7 +630,12 @@ ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes
         }
         if self.tab == 1 {
             card().show(ui,|ui|{
- ui.add_enabled_ui(unlocked,|ui|{p.menu.edit(ui,&self.preview.menu);crate::layers::editor(ui,p,&self.preview.layers)});
+ ui.add_enabled_ui(unlocked,|ui|{ui.collapsing("DualSense and Edge buttons",|ui|{
+ ui.label("Full reports only. Microphone mapping leaves the hardware mute behavior unchanged.");
+ for(i,label)in ["Mute","Left Fn","Right Fn","Left paddle","Right paddle"].iter().enumerate(){
+ ui.push_id(("extra",i),|ui|{ui.horizontal(|ui|{if self.latest.buttons&(1<<(22+i))!=0{ui.strong(*label);}else{ui.label(*label);}crate::layers::choice(ui,&mut p.extra[i],&crate::bridge::DEST);});});
+ }
+ });p.menu.edit(ui,&self.preview.menu);crate::layers::editor(ui,p,&self.preview.layers)});
  ui.collapsing("Trigger response",|ui|{
  for i in 0..2{let raw=self.latest.trigger[i];let mapped=self.values[15+i];ui.label(format!("{} • threshold {} • cap {}%",["L2","R2"][i],p.tuning.threshold[i],p.tuning.precise[i].trigger_limit));
  ui.add(ProgressBar::new(raw as f32/255.).text(format!("Input {raw}")));

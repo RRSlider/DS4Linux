@@ -208,7 +208,13 @@ fn parse_for(pid: u16, b: &[u8]) -> Option<Frame> {
     normalized[13..25].copy_from_slice(&c[15..27]);
     normalized[33] = 1;
     normalized[35..43].copy_from_slice(&c[32..40]);
-    Frame::parse(&normalized)
+    let mut frame = Frame::parse(&normalized)?;
+    // Full DualSense reports expose microphone and, on Edge, Fn and paddle buttons.
+    frame.buttons |= u32::from((c[9] >> 2) & 1) << 22;
+    if pid == 0xdf2 {
+        frame.buttons |= u32::from(c[9] >> 4) << 23;
+    }
+    Some(frame)
 }
 #[cfg(not(windows))]
 pub struct Device {
@@ -242,7 +248,12 @@ impl Device {
         Self::matching(|id| want.is_none_or(|w| w == id))
     }
     pub fn matching(accept: impl Fn(&str) -> bool) -> io::Result<Self> {
-        for entry in fs::read_dir("/sys/class/hidraw")?.flatten() {
+        let mut inaccessible = None;
+        let mut nodes = fs::read_dir("/sys/class/hidraw")?
+            .flatten()
+            .collect::<Vec<_>>();
+        nodes.sort_by_key(|e| e.file_name());
+        for entry in nodes {
             let path = entry.path().join("device");
             let id = fs::read_to_string(path.join("uevent"))
                 .unwrap_or_default()
@@ -251,9 +262,10 @@ impl Device {
                 .unwrap_or_default()
                 .to_owned();
             let bt = id.starts_with("HID_ID=0005:");
-            if path
-                .canonicalize()
-                .is_ok_and(|p| p.starts_with("/sys/devices/virtual/misc/uhid"))
+            if !bt
+                && path
+                    .canonicalize()
+                    .is_ok_and(|p| p.starts_with("/sys/devices/virtual/misc/uhid"))
             {
                 continue;
             }
@@ -286,10 +298,17 @@ impl Device {
             if !accept(&identity) {
                 continue;
             }
-            let file = OpenOptions::new()
+            let file = match OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NONBLOCK)
-                .open(PathBuf::from("/dev").join(entry.file_name()))?;
+                .open(PathBuf::from("/dev").join(entry.file_name()))
+            {
+                Ok(file) => file,
+                Err(e) => {
+                    inaccessible = Some(e);
+                    continue;
+                }
+            };
             let battery = fs::read_dir(path.join("power_supply"))
                 .ok()
                 .and_then(|mut d| d.next()?.ok().map(|e| e.path()));
@@ -304,6 +323,9 @@ impl Device {
                 node: PathBuf::from("/dev").join(entry.file_name()),
                 sys: path,
             });
+        }
+        if let Some(e) = inaccessible {
+            return Err(e);
         }
         Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -492,5 +514,31 @@ fn wireless_recovery() {
         let mut basic = [0; 10];
         basic[0] = 1;
         assert!(wireless(pid, &basic).unwrap().basic);
+    }
+}
+
+#[test]
+fn edge_transport() {
+    let mut wired = [0_u8; 64];
+    wired[0] = 1;
+    wired[8] = 8;
+    wired[10] = 0xf4;
+    assert_eq!(parse_for(0xce6, &wired).unwrap().buttons, 1 << 22);
+    let mut p = crate::bridge::Profile::default();
+    p.extra[4] = 3;
+    let mut packet = [0u8; 78];
+    packet[0] = 0x31;
+    packet[2..65].copy_from_slice(&wired[1..]);
+    for i in 0..30000u32 {
+        packet[9] = 8;
+        packet[8] = i as u8;
+        let sum = crc(0xa1, &packet[..74]);
+        packet[74..].copy_from_slice(&sum.to_le_bytes());
+        let f = wireless(0xdf2, &packet).unwrap();
+        assert_eq!(f.buttons, 31 << 22);
+        assert_eq!(p.output(f)[3], 1);
+        packet[11] ^= 1;
+        assert!(wireless(0xdf2, &packet).is_none());
+        packet[11] ^= 1;
     }
 }

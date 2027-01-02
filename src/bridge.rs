@@ -125,6 +125,8 @@ const AXES: [u16; 8] = [0, 1, 3, 4, 2, 5, 16, 17];
 pub struct Profile {
     #[serde(default)]
     pub uid: String,
+    #[serde(default = "no_extra")]
+    pub extra: [usize; 5],
     #[serde(default)]
     pub menu: crate::menu::Menu,
     #[serde(default)]
@@ -178,6 +180,9 @@ pub struct Profile {
     #[serde(default)]
     pub center: [i8; 4],
 }
+fn no_extra() -> [usize; 5] {
+    [17; 5]
+}
 fn start_position() -> [u8; 2] {
     [35; 2]
 }
@@ -185,6 +190,7 @@ impl Default for Profile {
     fn default() -> Self {
         Self {
             uid: String::new(),
+            extra: no_extra(),
             menu: Default::default(),
             layout: Default::default(),
             join: false,
@@ -339,7 +345,8 @@ impl Bank {
         }
         if b.index >= b.list.len()
             || b.list.iter().any(|p| {
-                !p.menu.valid()
+                p.extra.iter().any(|&x| x >= DEST.len())
+                    || !p.menu.valid()
                     || (p.menu.mode == 2 && p.actions.pointer == 5)
                     || !p.layout.valid()
                     || p.shape[..2]
@@ -446,6 +453,11 @@ impl Profile {
     pub fn with_map(&self, f: Frame, map: [usize; 18]) -> ([i32; 19], u64) {
         let mut out = [0; 19];
         let mut b = [0; DEST.len()];
+        for (i, k) in self.extra.iter().enumerate() {
+            if f.buttons & (1 << (22 + i)) != 0 {
+                b[*k] = 255;
+            }
+        }
         for i in 0..2 {
             if self.tuning.outer[i] != 17 {
                 let [x, y] = self.tuning.precise[i].stick(self, i, f);
