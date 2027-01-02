@@ -255,6 +255,18 @@ impl Bank {
     pub fn conflict(&self) -> Option<String> {
         let mut games = std::collections::HashSet::new();
         for p in &self.list {
+            if !p.layout.valid() {
+                return Some(format!(
+                    "{} has invalid or duplicate tap and hold bindings",
+                    p.name
+                ));
+            }
+            if p.menu.mode == 2 && p.actions.pointer == 5 {
+                return Some(format!(
+                    "{} uses both absolute pointer and touch grid. Choose one.",
+                    p.name
+                ));
+            }
             let mut used = std::collections::HashSet::new();
             let mut shared = std::collections::HashSet::new();
             for s in &p.actions.sequences {
@@ -471,7 +483,7 @@ impl Profile {
                 6 | 7 => {
                     let j = i - 6;
                     let v = self.tuning.trigger(j, f.trigger[j]);
-                    if v == 255 && !self.tuning.muted(i, f) {
+                    if v == 255 && !self.tuning.muted(i, f) && !self.layout.consumes_trigger(i) {
                         b[self.tuning.full[j]] = 255
                     }
                     if v == 255

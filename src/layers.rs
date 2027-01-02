@@ -25,6 +25,9 @@ struct Dual {
     ms: u16,
 }
 impl Layout {
+    pub fn consumes_trigger(&self, k: usize) -> bool {
+        self.dual.iter().any(|d| d.button == k) || self.layers.iter().any(|l| l.button == k)
+    }
     pub fn valid(&self) -> bool {
         self.layers.len() <= 8
             && self.dual.len() <= 14

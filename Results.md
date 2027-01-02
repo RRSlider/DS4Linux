@@ -1,3 +1,23 @@
+# DS4Linux 5.0.0 local verification
+
+This build includes the 4.1.1 through 4.7 changes. The standard Linux suite passed at each milestone (88, 89, 90, 91, 92, 93, 94 and 95 tests respectively). The final Windows preview passed 86 standard tests under Wine. Both targets passed Clippy with warnings denied.
+
+## Regression checks
+
+- The release executable rejected all six invalid profiles from the 4.1 audit and accepted the unmodified 1.4.1 fixture. Invalid saves preserve the previous file.
+- Waveform tests check two distinct 80 ms envelopes after a 40 ms delay. The Edge parser test processed 30,000 synthetic full Bluetooth frames and rejected the corresponding 30,000 corrupted frames. This measures packet handling only.
+- Independent Linux evdev readback passed. The SDL test client passed against the installed and older SDL2 runtime for virtual Xbox and PS4 output. The Linux build replayed 30,001 recorded reports. A million default synthetic mappings averaged 212.9 ns per mapping in one run. That figure excludes device, rendering and game delay.
+
+## Game checks
+
+I used a separate game display and a temporary test executable, with two virtual Xbox controllers. It parsed previously recorded reports, supplied scripted button and axis states and ran separate mapping engines and virtual output paths. The test executable is excluded from distribution.
+
+Blobby Volley 2 initially assigned the first virtual controller to the right player because an unrelated joystick occupied index zero. A game-only SDL exclusion for that model restored individual left and right jumps and simultaneous jumps. This prompted the joystick-order tool under Output Slots. SuperTux accepted horizontal movement and jumping on Welcome to Antarctica. These are brief input checks. No physical two-player or game-authored haptics tests were run on 5.0.
+
+## Remaining checks
+
+Sony controllers were unavailable during this pass. Previous 4.1 hardware results below are historical. The updated Bluetooth path, Edge hardware, adaptive trigger feel, USB audio and simultaneous physical reconnect still need hardware checks. Windows was cross-compiled and run through Wine. Native Windows driver behavior, a sustained multiplayer session, real emulator hotplug and floating overlays in fullscreen games remain unverified.
+
 # DS4Linux 4.1.0 verification
 
 ## DualSense USB haptics

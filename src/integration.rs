@@ -346,8 +346,14 @@ impl Slots {
                         }
                     }
                     if present {
-                        let latest = s.snapshot(bank);
-                        if s.resume.as_ref() != Some(&latest) {
+                        let current = s.resume.as_ref().unwrap();
+                        let changed = if s.auto {
+                            current.index != s.chosen || current.list != bank.list
+                        } else {
+                            current != &s.snapshot(bank)
+                        };
+                        if changed {
+                            let latest = if s.auto { None } else { Some(s.snapshot(bank)) };
                             ui.label("Profile changes pending");
                             if !s.auto
                                 && ui
@@ -356,10 +362,13 @@ impl Slots {
                                         Button::new("Apply changes"),
                                     )
                                     .clicked()
-                                && s.worker
-                                    .as_ref()
-                                    .is_some_and(|w| w.changes.send(latest.list[0].clone()).is_ok())
+                                && s.worker.as_ref().is_some_and(|w| {
+                                    w.changes
+                                        .send(latest.as_ref().unwrap().list[0].clone())
+                                        .is_ok()
+                                })
                             {
+                                let latest = latest.unwrap();
                                 s.active = latest.list[0].name.clone();
                                 s.resume = Some(latest);
                             }

@@ -53,7 +53,7 @@ pub struct Actions {
     pub game: String,
     #[serde(default)]
     pub temporary: String,
-    #[serde(default)]
+    #[serde(default = "seconds_default")]
     pub seconds: u16,
     #[serde(default)]
     pub player: u8,
@@ -71,6 +71,9 @@ pub struct Actions {
     pub bias: [i16; 2],
     pub touch: [usize; 6],
     pub sequences: Vec<Sequence>,
+}
+fn seconds_default() -> u16 {
+    10
 }
 fn hold_default() -> u16 {
     450

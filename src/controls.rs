@@ -29,6 +29,9 @@ pub struct Controls {
     last_dark: Option<bool>,
     pick: Option<usize>,
     delete: Option<usize>,
+    #[cfg(not(windows))]
+    joysticks: Vec<(String, String, bool)>,
+    nav_previous: u32,
     measured: f32,
     latest: crate::pad::Frame,
     filter: String,
@@ -132,6 +135,9 @@ impl Default for Controls {
             last_dark: None,
             pick: None,
             delete: None,
+            #[cfg(not(windows))]
+            joysticks: vec![],
+            nav_previous: 0,
             measured: 90.,
             latest: crate::pad::Frame {
                 axis: [128; 4],
@@ -291,6 +297,8 @@ impl Controls {
         self.bank.list[self.current()].zone[i] as f32
     }
     pub fn disconnect(&mut self) {
+        self.nav_previous = 0;
+        self.preview = Default::default();
         if !self.dsu_all {
             self.dsu = None;
         }
@@ -966,4 +974,8 @@ fn sdl_filter_protects_virtual_pad() {
     assert!(sdl_launch(0x5c4, 1, 0x5c4).is_none());
     assert!(sdl_launch(0x9cc, 3, 0x5c4).is_none());
     assert!(sdl_launch(0x9cc, 0, 0x9cc).is_some());
+}
+
+pub fn inspect_layout(path: &std::path::Path) -> std::io::Result<String> {
+    editor::inspect(path, &Profile::default()).map(|(_, report)| report)
 }

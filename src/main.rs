@@ -435,6 +435,13 @@ fn validate(path: &std::path::Path) -> std::io::Result<String> {
         }
         return Ok(report);
     }
+    if path.metadata()?.len() <= 4_000_000
+        && serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path)?)?
+            .get("ds4linux_layout")
+            .is_some()
+    {
+        return controls::inspect_layout(&path);
+    }
     let bank = bridge::Bank::load(&path)?;
     if let Some(msg) = bank.conflict() {
         return Err(std::io::Error::other(msg));

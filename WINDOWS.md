@@ -1,8 +1,12 @@
-# DS4Linux 4.1.0 preview for Windows x64
+# DS4Linux 5.0.0 preview for Windows x64
 
 USB waveform haptics are currently Linux-only. Windows ignores those profile settings.
 
 Portable, unsigned preview. Extract the whole ZIP and open DS4Linux.exe as a normal user. Use a graphics driver with OpenGL support. No service, installer or driver is bundled. The executable runs on Windows directly. Wine was used for development testing only.
+
+## 5.0 preview
+
+Named layers, tap and hold, quick menus, layout inspection and longer PadScope histories share the Linux editor. Floating menus depend on window focus and compositor behavior. Test with a windowed game first. Full DualSense reports include experimental mute and Edge button mappings. The Linux joystick scan and USB audio editor are unavailable here.
 
 ## First session
 

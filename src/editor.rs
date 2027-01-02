@@ -10,6 +10,7 @@ pub(super) struct Preferences {
     pub calibration: std::collections::BTreeMap<String, ([i8; 4], [i16; 2], i16)>,
     pub links: std::collections::BTreeMap<String, String>,
     pub monitor: bool,
+    pub nav: bool,
     pub minimized: bool,
     pub dsu_windows: bool,
     pub idle_bt: u16,
@@ -25,6 +26,7 @@ impl Default for Preferences {
             calibration: Default::default(),
             links: Default::default(),
             monitor: false,
+            nav: false,
             minimized: false,
             dsu_windows: false,
             idle_bt: 0,
@@ -903,7 +905,7 @@ fn share(path: &Path, p: &Profile) -> io::Result<()> {
     }
     write_new(path, &bytes)
 }
-fn inspect(path: &Path, current: &Profile) -> io::Result<(Vec<Profile>, String)> {
+pub(super) fn inspect(path: &Path, current: &Profile) -> io::Result<(Vec<Profile>, String)> {
     if !path.is_absolute() || !path.is_file() || path.metadata()?.len() > LIMIT {
         return Err(io::Error::other(
             "Choose an absolute profile path up to 4 MB",

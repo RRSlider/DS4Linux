@@ -1,4 +1,4 @@
-# DS4Linux 4.1.0
+# DS4Linux 5.0.0
 
 **Windows x64 preview** — see [Windows setup and limitations](WINDOWS.md). The rest of this guide covers Linux.
 
@@ -11,6 +11,19 @@ A Rust controller monitor and remapper for Linux. The primary test device is a w
 Download the [latest release](https://github.com/RRSlider/DS4Linux/releases/latest). The x86-64 binaries require glibc 2.39 or later, a graphical session and OpenGL. For Debian-based distributions open the .deb in your package manager. Alternatively extract the tarball and run `./ds4linux` from its folder. Older systems can try building from source. Check downloaded files with `sha256sum -c SHA256SUMS --ignore-missing` alongside the checksum file.
 
 Run as your desktop user. Device permissions depend on the distribution. The packages do not change permissions, start a service or enable login launch. Monitoring needs controller hidraw read access. Virtual devices require writable /dev/uinput and access to the gamepad event device. Check the Log if Start fails.
+
+## Using 5.0
+
+Back up settings before saving with this version. Older versions ignore new fields. Check imported timing values if a file is rejected. Monitor only is the simplest option when using Steam Input.
+
+- **Profiles → Controls** offers up to eight named layers. Hold a modifier or toggle it on press. The last active override wins. Tap and hold gives a button two separate bindings. A short press fires for 70 ms on release. Avoid sharing triggers with macros. Use Trigger response to compare the selected curve with raw and mapped values.
+- **Quick menu** offers an eight-way right-stick wheel or a touch grid. Center the stick before releasing the modifier to cancel. In the grid, move to the center or use two fingers to cancel. The grid replaces mapped touch gestures. Disable absolute touch before using it. Selection sends a 90 ms press. An optional floating window follows the primary controller preview. Use windowed games and check focus before relying on overlays. Compositors can restrict floating windows.
+- **Gyro & touchpad** has a turn-distance calculator. Use a known 90° flick or a physical quarter turn with gyro mouse. Enter the resulting angle and apply the appropriate adjustment. Confirm in the game.
+- **Output Slots** keeps secondary selections by ID when available, with name fallback. Fixed secondary slots can apply profile edits directly. Automatic secondary slots show pending changes and require a restart. Stop DSU before reordering. On Linux, check joystick order after starting the virtual pads. The optional SDL launch argument hides all instances of selected models for that game. It does not edit Steam or system settings.
+- **PadScope** supports independent recordings for active secondary slots while this page stays open. Expand a player and tick Record. A 2,048-report transfer queue drops the oldest samples if the UI falls behind. The counter measures queue overflow only. Long history retains up to 30,000 samples. The chart skips points on long traces. CSV retains all buffered samples.
+- **DualSense** has per-channel waveform frequency, attack and release controls under Light bar & rumble on Linux. The 100 ms preview is synthesized. Audio underruns and hardware errors appear in PadScope. Resistance presets adjust strength and onset. Full input reports can map mute and the Edge function and paddle buttons separately. The extra report bits follow [SDL’s PS5 input handler](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_ps5.c). Physical Edge testing is outstanding.
+- **Import / export** adds Share layout and Inspect file. Inspection accepts a version 1 layout, profile JSON or DS4Windows XML up to 4 MB. Review the reported differences before appending drafts. Drafts start in Native mode with device links, calibration, rules, rumble strength and automatic lighting removed. They retain key bindings, mouse actions and macros. Use Share tuning when sharing shaping alone. Only use trusted imports.
+- **Settings** can enable L1 and R1 page navigation and D-pad left and right for profile tabs when the app is focused and output is stopped.
 
 ## DualSense waveform haptics in 4.1.0
 
@@ -45,7 +58,7 @@ Light bar control now supports Linux multicolor indicators as well as individual
 
 Start with output stopped. The Linux and Windows builds share the editor and the JSON format. Before starting on another OS, check the output mode, game rules, device links and all keyboard or mouse mappings. The PlayStation preset uses Linux evdev or Windows basic virtual PS4. Native bypasses mapping. The Desktop preset is a driver-free starting point on Windows.
 
-- **PadScope** can save the latest 1,000 samples to a new CSV and overlay a saved raw trace. Use an absolute path under Compare sessions. Clear samples preserves the reference. Reset all removes it. Monitor timestamps can be batched. P95 and P99 describe worker report intervals, not end-to-end input lag.
+- **PadScope** can save the latest 1,000 samples (30,000 in Long history) to a new CSV and overlay a saved raw trace. Use an absolute path under Compare sessions. Clear samples preserves the reference. Reset all removes it. Monitor timestamps can be batched. P95 and P99 describe worker report intervals, not end-to-end input lag.
 - **Controls** offers independent axial X/Y dead and anti-dead zones, separate trigger curves and an analog output cap. The full-pull action still uses the configured input maximum. Extended USB requires explicit opt-in to send physical touch clicks. This avoids sending two actions when the click is mapped elsewhere.
 - **Motion** adds a second gyro activation button with either/both logic. Absolute touch positions the pointer across the virtual desktop on Windows. On Linux it creates an absolute pen device and depends on compositor support.
 - **Auto Profiles** accepts a player number per rule. Use 0 for all or 1–4 for individual slots. The same executable can select different profiles on different players. Enable Follow game rules on additional slots and restart them after edits. A fallback remains active outside matched games.
@@ -90,7 +103,7 @@ Macro triggers include directions, modifiers, double taps and holds. The default
 
 Xbox 360 is the default. The evdev PlayStation layout uses Linux evdev without a raw HID interface. If SDL cannot see it, set `SDL_JOYSTICK_HIDAPI_PS4=0` for that game (Steam launch option `SDL_JOYSTICK_HIDAPI_PS4=0 %command%`). Native mode leaves the physical pad available and skips mapping. Keyboard and mouse mode skips virtual gamepad creation.
 
-**Hardware and reconnect** offers a 30-second or until-Stop virtual slot hold for Xbox or evdev output on a single controller. It releases inputs while waiting for the same device. Joy-Con joining requires exactly one opposite controller. Pair both in Linux first. DSU enumerates pads when the stream starts. Restart the stream if the pad set changes.
+**Hardware and reconnect** offers a 30-second or until-Stop virtual slot hold for Xbox or evdev output on a single controller. It releases inputs while waiting for the same device. Joy-Con joining requires exactly one opposite controller. Pair both in Linux first. DSU uses the selected slot order on startup and retries the same identities. Restart DSU after adding or replacing a pad.
 
 **Extended USB HID** is experimental and requires access to /dev/uhid and a wired DS4. It uses the connected controller descriptor, maps controls and retains touch and sensor bytes. No permissions are changed by the app. Prefer Xbox or evdev if unavailable. Do not run the GUI as root.
 
@@ -106,7 +119,7 @@ Stick tuning includes anti-dead zones, custom response points, travel limits and
 - **Gyro & touchpad** offers a stationary gyro sample, adjustable noise threshold, sensitivity and an activation button. Full motion reports are required. Mouse source choices include the right stick, gyro and touchpad. Turn on gyro aim when choosing gyro mouse. Right-stick mouse consumes the virtual right stick. Native touchpad movement may coexist with mapped gestures. Taps and directional swipes send a 90 ms press.
 - **Controls** can send Xbox inputs, keyboard letters, digits, arrows, modifiers and common controls, or five mouse buttons. Inputs go to the active desktop application. Stop output before switching to sensitive applications. Off disables a source. Trigger thresholds are adjustable. Assignment of multiple sources to one output is combined.
 - **Macros** supports controller buttons and focused keyboard input, including chords and D-pad directions using the current mapping. Finish recording and review the automatically chosen trigger. Keyboard recording only reads supported keys while the recorder has focus. Choose Once, Hold to repeat while down, Toggle to repeat until pressed again, or trigger on release. Use Off for pauses. Maximum 16 sequences per profile and 128 steps at 20–60,000 ms each. Distinct triggers are required. Stop releases held output. Macros run only with output active. Follow the game's rules.
-- **Light bar & rumble** can send an RGB command to a DualShock 4 and test both motors separately. Manual RGB is available when stopped. Opt into profile lighting for automatic changes. Restoration on exit is best effort. Rumble intensity scales new Linux FF_RUMBLE uploads. DualSense RGB and basic trigger resistance are experimental. USB waveform haptics require a standard wired DualSense. Edge extra buttons are unsupported.
+- **Light bar & rumble** can send an RGB command to a DualShock 4 and test both motors separately. Manual RGB is available when stopped. Opt into profile lighting for automatic changes. Restoration on exit is best effort. Rumble intensity scales new Linux FF_RUMBLE uploads. DualSense RGB and basic trigger resistance are experimental. USB waveform haptics require a standard wired DualSense. Edge extra buttons require full reports and are experimental.
 
 ## Games and controllers
 

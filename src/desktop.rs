@@ -47,7 +47,28 @@ impl Controls {
         }) {
             self.stop_outputs();
         }
+        let pressed = self.latest.buttons & !self.nav_previous;
+        self.nav_previous = self.latest.buttons;
         if !ctx.wants_keyboard_input() && !self.closing && self.recording.is_none() {
+            if self.prefs.nav
+                && self.worker.is_none()
+                && self.more.active() == 0
+                && dev.is_some()
+                && ctx.input(|i| i.focused)
+            {
+                if pressed & 16 != 0 {
+                    self.page = (self.page + 6) % 7;
+                } else if pressed & 32 != 0 {
+                    self.page = (self.page + 1) % 7;
+                }
+                if self.page == 1 {
+                    if pressed & (1 << 20) != 0 {
+                        self.tab = (self.tab + 4) % 5;
+                    } else if pressed & (1 << 16) != 0 {
+                        self.tab = (self.tab + 1) % 5;
+                    }
+                }
+            }
             for (i, key) in [
                 Key::Num1,
                 Key::Num2,
@@ -692,6 +713,17 @@ ui.label("Enter executable names separated by commas. Focused X11 games take pri
             }
             3 => {
                 ui.heading("Output Slots");
+                #[cfg(not(windows))]
+ ui.collapsing("Check Linux joystick order",|ui|{
+ ui.label("Games may count other joysticks before virtual pads. Refresh after starting all players. Linux indices are a clue, games can choose their own order.");
+ if ui.button("Scan joystick devices").clicked(){self.joysticks=joysticks();}
+ for (name,id,selected) in &mut self.joysticks{if id.is_empty(){ui.label(name.as_str());}else{ui.checkbox(selected,format!("Exclude {name} ({id})"));}}
+ if let Some(command)=filter_command(&self.joysticks){
+ ui.label("For this game only. All matching models will be hidden in supporting SDL games. Remove the option to undo.");
+ ui.monospace(&command);
+ if ui.button("Copy Steam launch option").clicked(){ui.ctx().copy_text(command);}
+ }
+ });
                 if self.dsu.as_ref().is_some_and(crate::dsu::Stream::stopped) {
                     self.dsu = None;
                     self.notice = "DSU stream ended".into()
@@ -842,7 +874,7 @@ ui.checkbox(&mut self.prefs.notify, "Desktop notifications");
                         &mut self.preview_enabled,
                         "Show local preview in profile editor",
                     );
-                    ui.checkbox(&mut self.prefs.diagram, "Interactive diagram in Profiles");
+                    ui.checkbox(&mut self.prefs.nav,"Navigate pages with L1 / R1 and profile tabs with D-pad left / right while focused and stopped");ui.checkbox(&mut self.prefs.diagram, "Interactive diagram in Profiles");
                     ui.horizontal(|ui| {
                         ui.label("Theme");
                         for (i, t) in ["System", "Light", "Dark"].iter().enumerate() {
@@ -916,4 +948,80 @@ self.updates.show(ui);ui.label(concat!(
             }
         }
     }
+}
+
+#[cfg(not(windows))]
+fn joysticks() -> Vec<(String, String, bool)> {
+    let mut found = vec![];
+    for node in std::fs::read_dir("/sys/class/input")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Some(n) = node
+            .file_name()
+            .to_str()
+            .and_then(|s| s.strip_prefix("js")?.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        let path = node.path().join("device");
+        let read = |name: &str| {
+            std::fs::read_to_string(path.join(name))
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        let (Ok(v), Ok(p)) = (
+            u16::from_str_radix(&read("id/vendor"), 16),
+            u16::from_str_radix(&read("id/product"), 16),
+        ) else {
+            continue;
+        };
+        let label = read("name");
+        found.push((n, label, format!("0x{v:04x}/0x{p:04x}")));
+    }
+    found.sort_by_key(|x| x.0);
+    let virtual_ids = found
+        .iter()
+        .filter(|(_, name, _)| name.starts_with("DS4Linux "))
+        .map(|x| x.2.clone())
+        .collect::<Vec<_>>();
+    found
+        .into_iter()
+        .map(|(i, label, id)| {
+            let id = if virtual_ids.contains(&id) {
+                String::new()
+            } else {
+                id
+            };
+            (format!("js{i}  {label}"), id, false)
+        })
+        .collect()
+}
+#[cfg(not(windows))]
+fn filter_command(devices: &[(String, String, bool)]) -> Option<String> {
+    let ids = devices
+        .iter()
+        .filter(|(_, id, selected)| *selected && !id.is_empty())
+        .map(|(_, id, _)| id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    (!ids.is_empty()).then(|| {
+        format!(
+            "SDL_GAMECONTROLLER_IGNORE_DEVICES={} %command%",
+            ids.into_iter().collect::<Vec<_>>().join(",")
+        )
+    })
+}
+#[cfg(all(test, not(windows)))]
+#[test]
+fn filter_game() {
+    let mut list = vec![("other".into(), "0x00e0/0x0000".into(), false)];
+    assert!(filter_command(&list).is_none());
+    list[0].2 = true;
+    list.push(list[0].clone());
+    assert_eq!(
+        filter_command(&list).unwrap(),
+        "SDL_GAMECONTROLLER_IGNORE_DEVICES=0x00e0/0x0000 %command%"
+    );
 }

@@ -74,7 +74,7 @@ impl Scope {
             for i in 0..14 {
                 let mask = 1 << i;
                 if f.buttons & mask != 0 && last.buttons & mask == 0 {
-                    let t = std::time::Instant::now();
+                    let t = time;
                     if self.press[i]
                         .replace(t)
                         .is_some_and(|a| t.duration_since(a).as_millis() < 25)
