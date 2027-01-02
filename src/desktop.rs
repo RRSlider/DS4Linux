@@ -156,6 +156,7 @@ impl Controls {
             self.stop_outputs();
         }
         self.more.tick(dev);
+        self.more.drain(self.page == 5);
         let running = self.worker.is_some();
         let summary = format!(
             "{}   /   {}",
@@ -884,6 +885,8 @@ self.updates.show(ui);ui.label(concat!(
                 });
             }
             5 => {
+                self.more.traces(ui);
+                ui.strong("Player 1");
                 self.scope
                     .panel(ui, self.worker.as_ref(), self.bank.list[idx].output_mode);
                 if let Some(d) = dev {

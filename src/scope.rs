@@ -8,6 +8,10 @@ pub struct Live {
     pub readback: Option<Snapshot>,
     pub mapped: [i32; 19],
     pub gap: u64,
+    pub trace: Option<VecDeque<(std::time::Instant, Frame, [i32; 19])>>,
+    pub lost: u64,
+    #[cfg(not(windows))]
+    pub underruns: usize,
     pub gyro: Option<bool>,
     pub color: Option<[u8; 3]>,
     pub error: Option<String>,
@@ -20,6 +24,15 @@ pub struct Live {
     pub gaps: VecDeque<u64>,
 }
 impl Live {
+    pub fn record(&mut self, f: Frame, out: [i32; 19]) {
+        if let Some(queue) = &mut self.trace {
+            if queue.len() >= 2048 {
+                queue.pop_front();
+                self.lost += 1;
+            }
+            queue.push_back((std::time::Instant::now(), f, out));
+        }
+    }
     pub fn add(&mut self, g: u64) {
         if self.n > 0 {
             if self.gaps.len() >= 1000 {
@@ -33,6 +46,7 @@ impl Live {
 }
 #[derive(Default)]
 pub struct Scope {
+    long: bool,
     timestamps: VecDeque<std::time::Instant>,
     saved_times: VecDeque<u64>,
     by_order: bool,
@@ -50,6 +64,9 @@ pub struct Scope {
 }
 impl Scope {
     pub fn push(&mut self, f: Frame, v: [i32; 19]) {
+        self.at(f, v, std::time::Instant::now());
+    }
+    pub fn at(&mut self, f: Frame, v: [i32; 19], time: std::time::Instant) {
         if self.freeze {
             return;
         }
@@ -67,11 +84,11 @@ impl Scope {
                 }
             }
         }
-        if self.samples.len() >= 1000 {
+        while self.samples.len() >= if self.long { 30000 } else { 1000 } {
             self.samples.pop_front();
             self.timestamps.pop_front();
         }
-        self.timestamps.push_back(std::time::Instant::now());
+        self.timestamps.push_back(time);
         self.samples.push_back((f, v));
         for i in 0..2 {
             let x = f.axis[2 * i] as f32 - 127.5;
@@ -102,8 +119,10 @@ impl Scope {
             {
                 self.baseline = Some(self.offsets());
             }
+            ui.checkbox(&mut self.long, "Long history • 30,000 samples");
             if ui.button("Clear samples").clicked() {
                 *self = Self {
+                    long: self.long,
                     baseline: self.baseline,
                     saved_times: std::mem::take(&mut self.saved_times),
                     by_order: self.by_order,
@@ -136,7 +155,10 @@ ui.label(&self.message);});
             let v = w.stats.lock().unwrap().clone();
             #[cfg(not(windows))]
             if v.waveform {
-                ui.label("USB waveform haptics active");
+                ui.label(format!(
+                    "USB waveform haptics active • {} audio underruns",
+                    v.underruns
+                ));
             }
             if let Some(e) = &v.audio_error {
                 ui.label(e);
@@ -190,7 +212,7 @@ ui.label(&self.message);});
                 ));
             }
         } else {
-            ui.label("Start output to measure input-worker intervals. Graphs use the latest 1,000 monitor reports.");
+            ui.label("Start output to measure input-worker intervals. Long history keeps up to 30,000 reports.");
         }
         ui.horizontal_wrapped(|ui| {
             for (i, n) in ["LX", "LY", "RX", "RY", "L2", "R2", "Pitch", "Yaw", "Roll"]
@@ -245,6 +267,7 @@ ui.label(&self.message);});
             let points: Vec<_> = samples
                 .iter()
                 .enumerate()
+                .step_by(samples.len().div_ceil(1800).max(1))
                 .map(|(i, (f, v))| {
                     let y = match a {
                         0..=3 => {
@@ -413,17 +436,17 @@ impl Scope {
     }
     fn load_trace(&mut self) -> std::io::Result<String> {
         use std::io::{Error, Read};
-        let invalid = || Error::other("Invalid PadScope CSV (1–1,000 samples)");
+        let invalid = || Error::other("Invalid PadScope CSV (1–30,000 samples)");
         let path = self.trace_path()?;
         if !path.is_file() {
             return Err(invalid());
         }
         let mut data = String::new();
         std::fs::File::open(path)?
-            .take(256001)
+            .take(7680001)
             .read_to_string(&mut data)?;
         let mut lines = data.lines();
-        if data.len() > 256000 || lines.next() != Some(Self::HEADER) {
+        if data.len() > 7680000 || lines.next() != Some(Self::HEADER) {
             return Err(invalid());
         }
         let mut rows = Vec::new();
@@ -435,7 +458,7 @@ impl Scope {
                 .next()
                 .and_then(|x| x.parse::<u64>().ok())
                 .ok_or_else(invalid)?;
-            if t < prev || rows.len() >= 1000 {
+            if t < prev || rows.len() >= 30000 {
                 return Err(invalid());
             }
             prev = t;
@@ -509,4 +532,19 @@ fn csv_comparison() {
     assert!(s.load_trace().is_err());
     assert_eq!(s.reference.len(), 1000);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn long_buffer() {
+    let mut s = Scope {
+        long: true,
+        ..Default::default()
+    };
+    for _ in 0..30001 {
+        s.push(Frame::default(), [0; 19]);
+    }
+    assert_eq!(s.samples.len(), 30000);
+    s.long = false;
+    s.push(Frame::default(), [0; 19]);
+    assert_eq!(s.timestamps.len(), 1000);
 }

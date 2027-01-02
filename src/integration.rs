@@ -122,6 +122,7 @@ struct Slot {
     id: String,
     label: String,
     chosen: usize,
+    trace: crate::scope::Scope,
     key: String,
     auto: bool,
     resume: Option<Bank>,
@@ -241,6 +242,54 @@ impl Slots {
                 .find(|s| s.number == i)
                 .map(|s| s.id.clone())
         })
+    }
+    pub fn traces(&mut self, ui: &mut Ui) {
+        for s in &mut self.slots {
+            let Some(w) = &s.worker else { continue };
+            ui.push_id(("trace", s.number), |ui| {
+                ui.collapsing(format!("Player {} • {}", s.number + 2, s.active), |ui| {
+                    let mut live = w.stats.lock().unwrap();
+                    let mut active = live.trace.is_some();
+                    if ui
+                        .checkbox(&mut active, "Record this slot while PadScope is open")
+                        .changed()
+                    {
+                        live.trace =
+                            active.then(|| std::collections::VecDeque::with_capacity(2048));
+                        live.lost = 0;
+                    }
+                    let lost = live.lost;
+                    drop(live);
+                    ui.label(format!("Queue drops {lost}"));
+                    let mode = s
+                        .resume
+                        .as_ref()
+                        .and_then(|b| b.list.iter().find(|p| p.name == s.active))
+                        .map_or(0, |p| p.output_mode);
+                    s.trace.panel(ui, Some(w), mode);
+                });
+            });
+        }
+    }
+    pub fn drain(&mut self, on: bool) {
+        for slot in &mut self.slots {
+            if let Some(w) = &slot.worker {
+                let Ok(mut live) = w.stats.try_lock() else {
+                    continue;
+                };
+                if !on {
+                    live.trace = None;
+                    continue;
+                }
+                if let Some(q) = &mut live.trace {
+                    let batch = q.drain(..).collect::<Vec<_>>();
+                    drop(live);
+                    for (t, f, v) in batch {
+                        slot.trace.at(f, v, t);
+                    }
+                }
+            }
+        }
     }
     pub fn panel(&mut self, ui: &mut Ui, bank: &Bank, notice: &mut String, streaming: bool) {
         ui.separator();

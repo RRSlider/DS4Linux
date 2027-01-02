@@ -650,6 +650,7 @@ ui.checkbox(&mut p.persistent,"Keep Xbox / evdev slot for 30 seconds on disconne
 if p.persistent {ui.checkbox(&mut p.reserve,"Reserve until Stop instead • wait for this controller");}
 ui.checkbox(&mut p.join,"Join left and right Joy-Con (requires exactly one opposite pad)");}
 ui.label("DualSense trigger resistance • experimental • zero disables");
+ui.horizontal_wrapped(|ui|{for(label,force,start)in [("Off",0,0),("Light",12,35),("Mid travel",20,90),("Late stop",25,180)]{if ui.button(label).clicked(){p.force=[force;2];p.onset=[start;2];}}});
 for i in 0..2{ui.add(Slider::new(&mut p.force[i],0..=100).text(["L2","R2"][i]));if p.force[i]>0{ui.add(Slider::new(&mut p.onset[i],0..=255).text("Resistance starts at"));}}
 });});
 #[cfg(windows)]{ui.label("Keyboard / mouse and Native work without a virtual driver. Xbox and PS4 require ViGEmBus. The physical pad remains visible to games.");
@@ -781,7 +782,7 @@ ui.add_enabled_ui(unlocked,|ui|{
  ui.add(Slider::new(&mut p.waveform,0..=100).text("Waveform intensity").suffix("%"));
  if p.waveform>0{
  ui.horizontal_wrapped(|ui|{for (i,label) in ["Balanced","Crisp","Rolling"].iter().enumerate(){ui.selectable_value(&mut p.texture,i,*label);}});
- ui.checkbox(&mut p.tactile,"Brief click on face button presses");
+ crate::haptics::preview(ui,p);ui.checkbox(&mut p.tactile,"Brief click on face button presses");
  ui.label("Start Xbox or PS4 output and check PadScope. Use Pulse while started to test each actuator. Stopped profiles use conventional rumble.");
  }
  });

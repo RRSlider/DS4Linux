@@ -134,6 +134,8 @@ pub struct Profile {
     #[serde(default)]
     pub waveform: u8,
     #[serde(default)]
+    pub shape: [u16; 4],
+    #[serde(default)]
     pub texture: usize,
     #[serde(default)]
     pub tactile: bool,
@@ -185,6 +187,7 @@ impl Default for Profile {
             join: false,
             force: [0; 2],
             waveform: 0,
+            shape: [0; 4],
             texture: 0,
             tactile: false,
             onset: start_position(),
@@ -334,6 +337,10 @@ impl Bank {
         if b.index >= b.list.len()
             || b.list.iter().any(|p| {
                 !p.layout.valid()
+                    || p.shape[..2]
+                        .iter()
+                        .any(|&x| x != 0 && !(35..=200).contains(&x))
+                    || p.shape[2..].iter().any(|&x| x > 100)
                     || p.waveform > 100
                     || p.texture > 2
                     || p.force.iter().any(|&x| x > 100)
@@ -977,7 +984,8 @@ impl Bridge {
                         } else {
                             aux.configure(&next)?
                         }
-                        if next.waveform != p.waveform
+                        if next.shape != p.shape
+                            || next.waveform != p.waveform
                             || next.texture != p.texture
                             || next.gain != p.gain
                             || next.cutoff != p.cutoff
@@ -1129,6 +1137,9 @@ impl Bridge {
                             m.error.clone_from(&lights.error);
                             m.audio_error.clone_from(&haptic.error);
                             m.waveform = haptic.stream.is_some();
+                            m.underruns = haptic.stream.as_ref().map_or(0, |w| {
+                                w.underruns.load(std::sync::atomic::Ordering::Relaxed)
+                            });
                             if let (Some(w), Some(g)) = (&haptic.stream, m.test_wave.take()) {
                                 w.play(9, g.map(|x| x as f32 / 100.), 0, 300);
                             }
@@ -1181,6 +1192,7 @@ impl Bridge {
                         aux.scroll(engine.wheel)?;
                         if let Ok(mut m) = meter.try_lock() {
                             m.mapped = out;
+                            m.record(f, out);
                             m.gyro = Some(p.actions.gyro ^ engine.gyro_override);
                         }
                     }

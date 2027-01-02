@@ -382,6 +382,7 @@ impl Bridge {
                     if let Ok(mut m) = meter.try_lock() {
                         m.add(gap.as_micros() as u64);
                         m.mapped = out;
+                        m.record(f, out);
                         m.readback.clone_from(&readback);
                         m.gyro = Some(p.actions.gyro ^ engine.gyro_override);
                         m.color = lights.last();

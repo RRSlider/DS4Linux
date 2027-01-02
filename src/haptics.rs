@@ -77,8 +77,13 @@ struct Voice {
     pos: u32,
 }
 type Voices = [Voice; 10];
-fn render(voices: &mut Voices, style: usize, buf: &mut [i16; BLOCK * 4]) {
-    let freq = [[56., 114.], [80., 180.], [42., 89.]][style.min(2)];
+fn render(voices: &mut Voices, (style, shape): (usize, [u16; 4]), buf: &mut [i16; BLOCK * 4]) {
+    let mut freq = [[56., 114.], [80., 180.], [42., 89.]][style.min(2)];
+    for i in 0..2 {
+        if shape[i] > 0 {
+            freq[i] = shape[i] as f32;
+        }
+    }
     let mut mix = [[0f32; 2]; BLOCK];
     for v in voices.iter_mut().filter(|v| v.pos < v.len) {
         for sample in &mut mix {
@@ -91,7 +96,10 @@ fn render(voices: &mut Voices, style: usize, buf: &mut [i16; BLOCK * 4]) {
             }
             let pos = v.pos % v.period.max(1);
             let t = pos as f32 / RATE as f32;
-            let edge = (pos.min(v.period - pos).min(v.len - v.pos) as f32 / 192.).min(1.);
+            let time = |ms: u16| if ms == 0 { 192. } else { ms as f32 * 48. };
+            let edge = (pos as f32 / time(shape[2]))
+                .min((v.period - pos).min(v.len - v.pos) as f32 / time(shape[3]))
+                .min(1.);
             let env = edge
                 * if style == 1 {
                     0.35 + 0.65 * (-t * 34.).exp()
@@ -120,6 +128,7 @@ pub struct Stream {
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
     strength: f32,
+    pub underruns: Arc<std::sync::atomic::AtomicUsize>,
 }
 impl Stream {
     pub fn start(d: &Device, p: &Profile) -> io::Result<Self> {
@@ -140,7 +149,9 @@ impl Stream {
         let stop = keep.clone();
         let state = Arc::new(Mutex::new([Voice::default(); 10]));
         let voices = state.clone();
-        let style = p.texture;
+        let style = (p.texture, p.shape);
+        let underruns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = underruns.clone();
         let worker = thread::Builder::new()
             .name("ds4linux-haptics".into())
             .spawn(move || {
@@ -163,6 +174,7 @@ impl Stream {
                     match output.writei(&buf[offset * 4..]) {
                         Ok(n) if n > 0 => offset += n,
                         Err(e) if e.errno() == libc::EPIPE => {
+                            counter.fetch_add(1, Ordering::Relaxed);
                             if pcm.prepare().is_err() {
                                 break;
                             }
@@ -181,6 +193,7 @@ impl Stream {
             voices: state,
             stop: keep,
             worker: Some(worker),
+            underruns,
             strength: p.waveform.min(100) as f32 / 100.,
         })
     }
@@ -252,15 +265,15 @@ fn output_layout() {
             period: 300,
         }; 10];
         let mut buf = [1; BLOCK * 4];
-        render(&mut v, style, &mut buf);
+        render(&mut v, (style, [0; 4]), &mut buf);
         assert!(buf[..128].iter().all(|n| *n == 0));
         assert!(buf.iter().any(|n| *n != 0));
         assert!(buf
             .iter()
             .enumerate()
             .all(|(i, n)| n.unsigned_abs() <= 16000 && (*n == 0 || i % 4 == 2)));
-        render(&mut v, style, &mut buf);
-        render(&mut v, style, &mut buf);
+        render(&mut v, (style, [0; 4]), &mut buf);
+        render(&mut v, (style, [0; 4]), &mut buf);
         assert_eq!(buf, [0; BLOCK * 4]);
     }
 }
@@ -337,11 +350,65 @@ fn repeated_hits_restart_after_initial_delay() {
     let mut all = Vec::new();
     for _ in 0..51 {
         let mut b = [0; BLOCK * 4];
-        render(&mut vs, 1, &mut b);
+        render(&mut vs, (1, [0; 4]), &mut b);
         all.extend(b);
     }
     assert!(all[..7680].iter().all(|x| *x == 0));
     assert_eq!(all[7680..23040], all[23040..38400]);
     assert!(all[7680..23040].iter().any(|x| *x != 0));
     assert!(all[38400..].iter().all(|x| *x == 0));
+}
+
+pub fn preview(ui: &mut eframe::egui::Ui, p: &mut Profile) {
+    use eframe::egui::*;
+    ui.collapsing("Waveform editor", |ui| {
+        if ui.button("Use style defaults").clicked() {
+            p.shape = [0; 4];
+        }
+        for (i, label) in ["Left Hz", "Right Hz", "Attack ms", "Release ms"]
+            .iter()
+            .enumerate()
+        {
+            let mut custom = p.shape[i] > 0;
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut custom, *label).changed() {
+                    p.shape[i] = if custom { [56, 114, 4, 4][i] } else { 0 };
+                }
+                if custom {
+                    ui.add(Slider::new(
+                        &mut p.shape[i],
+                        if i < 2 { 35..=200 } else { 1..=100 },
+                    ));
+                }
+            });
+        }
+        ui.label("100 ms test signal • left and right");
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.), Sense::hover());
+        let mut v = [Voice::default(); 10];
+        v[0] = Voice {
+            amp: [p.waveform as f32 / 100.; 2],
+            period: 4800,
+            len: 4800,
+            ..Default::default()
+        };
+        let mut paths = [Vec::new(), Vec::new()];
+        for i in 0..25 {
+            let mut b = [0; BLOCK * 4];
+            render(&mut v, (p.texture, p.shape), &mut b);
+            for j in (0..BLOCK).step_by(8) {
+                for k in 0..2 {
+                    paths[k].push(pos2(
+                        rect.left() + rect.width() * (i * BLOCK + j) as f32 / 4800.,
+                        rect.top() + 24. + 48. * k as f32 - 22. * b[j * 4 + 2 + k] as f32 / 16000.,
+                    ));
+                }
+            }
+        }
+        for (i, path) in paths.into_iter().enumerate() {
+            ui.painter().add(Shape::line(
+                path,
+                Stroke::new(1.2_f32, [crate::mint(), crate::blue()][i]),
+            ));
+        }
+    });
 }
