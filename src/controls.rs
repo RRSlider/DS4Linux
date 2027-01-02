@@ -29,6 +29,7 @@ pub struct Controls {
     last_dark: Option<bool>,
     pick: Option<usize>,
     delete: Option<usize>,
+    measured: f32,
     latest: crate::pad::Frame,
     filter: String,
     import_notes: String,
@@ -130,6 +131,7 @@ impl Default for Controls {
             last_dark: None,
             pick: None,
             delete: None,
+            measured: 90.,
             latest: crate::pad::Frame {
                 axis: [128; 4],
                 ..Default::default()
@@ -615,13 +617,29 @@ ScrollArea::vertical().max_height(330.).show(ui,|ui|{ui.label(&self.import_notes
             card().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.add_enabled_ui(unlocked, |ui| {
-                    crate::actions::editor(ui, &mut p.actions, bias, self.tab == 4)
+                    if self.tab==3{ui.collapsing("Calibrate turn distance",|ui|{
+ ui.label("Flick exactly right in game and enter the observed angle. For gyro mouse, rotate the pad 90° horizontally and enter the in-game turn. Keep acceleration off.");
+ ui.add(DragValue::new(&mut self.measured).range(1.0..=720.).suffix("° observed"));
+ let scale=90./self.measured.max(1.);
+ if ui.button("Adjust Flick Stick").clicked(){p.actions.motion.turn=(p.actions.motion.turn as f32*scale).round().clamp(100.,20000.) as u16;}
+ if ui.button("Adjust gyro for 1:1").clicked(){p.actions.speed=(p.actions.speed as f32*scale).round().clamp(1.,400.) as u16;}
+ });}crate::actions::editor(ui, &mut p.actions, bias, self.tab == 4)
                 });
             });
             return;
         }
         if self.tab == 1 {
             card().show(ui,|ui|{
+ ui.add_enabled_ui(unlocked,|ui|crate::layers::editor(ui,p,&self.preview.layers));
+ ui.collapsing("Trigger response",|ui|{
+ for i in 0..2{let raw=self.latest.trigger[i];let mapped=self.values[15+i];ui.label(format!("{} • threshold {} • cap {}%",["L2","R2"][i],p.tuning.threshold[i],p.tuning.precise[i].trigger_limit));
+ ui.add(ProgressBar::new(raw as f32/255.).text(format!("Input {raw}")));
+ ui.add(ProgressBar::new(mapped as f32/255.).text(format!("Mapped {mapped}")));
+ let(rect,_)=ui.allocate_exact_size(vec2(ui.available_width(),60.),Sense::hover());
+ let curve=|v:u8|pos2(rect.left()+rect.width()*v as f32/255.,rect.bottom()-rect.height()*p.tuning.trigger(i,v)as f32/255.);
+ for x in 0..255{ui.painter().line_segment([curve(x),curve(x+1)],Stroke::new(1.5_f32,mint()));}
+ ui.painter().circle_filled(curve(raw),4.,ui.visuals().text_color());}
+ });
 ui.set_min_width(ui.available_width());
 ui.horizontal(|ui|{ui.strong("Output");ui.add_enabled_ui(unlocked,|ui|{ComboBox::from_id_salt("output").selected_text(MODES[p.output_mode]).show_ui(ui,|ui|{for(i,m)in MODES.iter().enumerate(){ui.selectable_value(&mut p.output_mode,i,*m);}});});});
 if p.output_mode==4 {ui.checkbox(&mut p.native_click,"Also pass through physical touch click (can cause double input)");}

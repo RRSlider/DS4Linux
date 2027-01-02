@@ -176,6 +176,7 @@ fn press(o: &mut [i32; 19], keys: &mut u64, key: usize) {
 type Contact = ((i32, i32), (i32, i32), Instant);
 #[derive(Default)]
 pub struct Engine {
+    pub layers: crate::layers::State,
     filter: crate::precision::Filter,
     pub wheel: i32,
     pub gyro_override: bool,
@@ -291,7 +292,9 @@ impl Engine {
                 self.playing.push((i, now));
             }
         }
-        let (mut o, mut keys) = p.mapped(input);
+        let map = self.layers.map(p, input, old, now);
+        let (mut o, mut keys) = p.with_map(input, map);
+        self.layers.emit(p, now, |k| press(&mut o, &mut keys, k));
         for j in 0..4 {
             let i = (j / 2) ^ (p.swap as usize);
             let val = o[11 + j];

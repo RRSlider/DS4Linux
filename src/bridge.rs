@@ -126,6 +126,8 @@ pub struct Profile {
     #[serde(default)]
     pub uid: String,
     #[serde(default)]
+    pub layout: crate::layers::Layout,
+    #[serde(default)]
     pub join: bool,
     #[serde(default)]
     pub force: [u8; 2],
@@ -179,6 +181,7 @@ impl Default for Profile {
     fn default() -> Self {
         Self {
             uid: String::new(),
+            layout: Default::default(),
             join: false,
             force: [0; 2],
             waveform: 0,
@@ -330,7 +333,8 @@ impl Bank {
         }
         if b.index >= b.list.len()
             || b.list.iter().any(|p| {
-                p.waveform > 100
+                !p.layout.valid()
+                    || p.waveform > 100
                     || p.texture > 2
                     || p.force.iter().any(|&x| x > 100)
                     || p.curves.iter().any(|n| !(-75..=150).contains(n))
@@ -425,6 +429,9 @@ impl Profile {
         })
     }
     pub fn mapped(&self, f: Frame) -> ([i32; 19], u64) {
+        self.with_map(f, self.tuning.bindings(self, f))
+    }
+    pub fn with_map(&self, f: Frame, map: [usize; 18]) -> ([i32; 19], u64) {
         let mut out = [0; 19];
         let mut b = [0; DEST.len()];
         for i in 0..2 {
@@ -435,7 +442,7 @@ impl Profile {
                 }
             }
         }
-        for (i, &dst) in self.tuning.bindings(self, f).iter().enumerate() {
+        for (i, &dst) in map.iter().enumerate() {
             let v = match i {
                 6 | 7 => {
                     let j = i - 6;

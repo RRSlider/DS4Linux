@@ -13,6 +13,7 @@ mod games;
 mod haptics;
 mod hardware;
 mod integration;
+mod layers;
 mod lighting;
 mod migrate;
 mod motion;
