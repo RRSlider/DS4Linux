@@ -176,6 +176,7 @@ fn press(o: &mut [i32; 19], keys: &mut u64, key: usize) {
 type Contact = ((i32, i32), (i32, i32), Instant);
 #[derive(Default)]
 pub struct Engine {
+    pub menu: crate::menu::State,
     pub layers: crate::layers::State,
     filter: crate::precision::Filter,
     pub wheel: i32,
@@ -215,7 +216,8 @@ pub struct Engine {
 }
 impl Engine {
     pub fn process(&mut self, p: &Profile, f: Frame, now: Instant) -> [i32; 19] {
-        let f = self.filter.apply(p, f, now);
+        let mut f = self.filter.apply(p, f, now);
+        let menu = self.menu.update(&p.menu, &mut f, now);
         let a = &p.actions;
         let old = self.last.replace(f.buttons).unwrap_or(f.buttons);
         let gate = |b| a.motion.gate(a.gate, b);
@@ -585,6 +587,9 @@ impl Engine {
             if *event == 2 {
                 self.gyro_override = !self.gyro_override;
             }
+        }
+        if let Some(key) = menu {
+            press(&mut o, &mut keys, key);
         }
         self.keys = keys;
         if p.dpad_stick && (o[17] != 0 || o[18] != 0) {

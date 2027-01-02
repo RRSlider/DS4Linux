@@ -15,6 +15,7 @@ mod hardware;
 mod integration;
 mod layers;
 mod lighting;
+mod menu;
 mod migrate;
 mod motion;
 mod pad;

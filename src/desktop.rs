@@ -155,6 +155,11 @@ impl Controls {
         if self.more.stop_requested() {
             self.stop_outputs();
         }
+        if self.worker.is_some() && !self.prefs.monitor {
+            self.bank.list[self.current()]
+                .menu
+                .show(ctx, &self.preview.menu);
+        }
         self.more.tick(dev);
         self.more.drain(self.page == 5);
         let running = self.worker.is_some();

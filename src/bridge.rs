@@ -126,6 +126,8 @@ pub struct Profile {
     #[serde(default)]
     pub uid: String,
     #[serde(default)]
+    pub menu: crate::menu::Menu,
+    #[serde(default)]
     pub layout: crate::layers::Layout,
     #[serde(default)]
     pub join: bool,
@@ -183,6 +185,7 @@ impl Default for Profile {
     fn default() -> Self {
         Self {
             uid: String::new(),
+            menu: Default::default(),
             layout: Default::default(),
             join: false,
             force: [0; 2],
@@ -336,7 +339,9 @@ impl Bank {
         }
         if b.index >= b.list.len()
             || b.list.iter().any(|p| {
-                !p.layout.valid()
+                !p.menu.valid()
+                    || (p.menu.mode == 2 && p.actions.pointer == 5)
+                    || !p.layout.valid()
                     || p.shape[..2]
                         .iter()
                         .any(|&x| x != 0 && !(35..=200).contains(&x))
